@@ -599,6 +599,17 @@
 			"export"
 		]
 	},
+	"LMS Lesson Evidence": {
+		"Moderator#0": [
+			"read",
+			"write",
+			"create",
+			"delete",
+			"share",
+			"report",
+			"export"
+		]
+	},
 	"LMS Lesson Note": {
 		"Course Creator#0": [
 			"read",
@@ -681,6 +692,9 @@
 			"report",
 			"export"
 		],
+		"Course Creator#0": [
+			"read"
+		],
 		"Moderator#0": [
 			"read",
 			"write",
@@ -712,6 +726,10 @@
 			"report",
 			"export"
 		],
+		"Course Creator#1": [
+			"read",
+			"write"
+		],
 		"LMS Student#0": [
 			"read"
 		],
@@ -723,6 +741,10 @@
 			"share",
 			"report",
 			"export"
+		],
+		"Moderator#1": [
+			"read",
+			"write"
 		]
 	},
 	"LMS Programming Exercise": {
@@ -933,6 +955,12 @@
 			"share",
 			"report",
 			"export"
+		]
+	},
+	"LMS Video Transcript": {
+		"Moderator#0": [
+			"read",
+			"write"
 		]
 	},
 	"LMS Video Watch Duration": {

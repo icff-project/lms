@@ -9,6 +9,9 @@ export type FormSource =
 	| 'header_button'
 	| 'onboarding'
 	| 'admin_home'
+	| 'course_editor'
+	| 'course_editor_empty_state'
+	| 'empty_state'
 	| 'direct'
 
 let pending: FormSource | null = null

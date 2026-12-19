@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import random
+import re
 
 import frappe
 from frappe import _
@@ -10,6 +11,8 @@ from frappe.model.document import Document
 from frappe.utils import cint, comma_and, escape_html, flt, today
 
 from lms.lms.doctype.course_lesson.course_lesson import get_valid_question_count
+from lms.lms.people import PeopleTable
+from lms.lms.pricing import get_primary_currency, validate_prices
 
 from ...utils import (
 	generate_slug,
@@ -22,21 +25,51 @@ from ...utils import (
 	validate_image,
 )
 
+# Rows that die with the course; each one links it, so a leftover blocks the delete.
+COURSE_OWNED_DOCTYPES = (
+	"LMS Lesson Evidence",
+	"LMS Enrollment",
+	"LMS Course Progress",
+	"LMS Video Watch Duration",
+	"LMS Certificate",
+	"LMS Certificate Request",
+	"LMS Certificate Evaluation",
+	"LMS Course Interest",
+	"LMS Course Mentor Mapping",
+	"Batch Course",
+	"LMS Course Review",
+	"Related Courses",
+)
+
+# Written by Learning's own code alone: see keep_ai_material.
+AI_MATERIAL_FIELDS = ("source_files", "source_urls", "knowledge_base", "drafting_session")
+
+# A lucide icon name; frontend/src/utils/courseIcons.ts mirrors this.
+ICON_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+
 
 class LMSCourse(Document):
+	def before_insert(self):
+		# Frappe fills an unset currency with the system default; a free one starts in the primary.
+		if not (self.paid_course or self.paid_certificate):
+			self.currency = get_primary_currency()
+
 	def validate(self):
+		self.keep_ai_material()
 		self.validate_published()
 		self.warn_quizzes_without_questions()
 		self.validate_instructors()
-		self.validate_duplicate_instructors()
+		PeopleTable(self).sync()
 		self.validate_video_link()
 		self.validate_status()
 		self.validate_payments_app()
 		self.validate_certification()
 		self.validate_amount_and_currency()
+		validate_prices(self, self.course_price, self.currency)
 		validate_attachable_file(self, "image")
 		self.image = validate_image(self.image)
 		self.validate_card_gradient()
+		self.validate_icon()
 
 	def validate_published(self):
 		if not self.published:
@@ -64,15 +97,6 @@ class LMSCourse(Document):
 		if self.is_new() and not self.instructors:
 			self.append("instructors", {"instructor": self.owner})
 
-	def validate_duplicate_instructors(self):
-		instructors = [row.instructor for row in self.instructors]
-		duplicates = {instructor for instructor in instructors if instructors.count(instructor) > 1}
-		if len(duplicates):
-			full_name = frappe.db.get_value("User", next(iter(duplicates)), "full_name")
-			frappe.throw(
-				_("Instructor {0} has already been added to this course.").format(frappe.bold(full_name))
-			)
-
 	def validate_video_link(self):
 		# Store video_link exactly as entered: a YouTube/Vimeo link or an uploaded
 		# file path. The frontend normalizes links for rendering (it handles full
@@ -97,14 +121,17 @@ class LMSCourse(Document):
 				)
 
 	def validate_certification(self):
-		if self.enable_certification and self.paid_certificate:
-			frappe.throw(_("A course cannot have both paid certificate and certificate of completion."))
+		if (self.paid_certificate or self.evaluation) and not self.enable_certification:
+			frappe.throw(_("Turn on the certificate to sell it or to evaluate learners for it."))
 
-		if self.paid_certificate and not self.evaluator:
-			frappe.throw(_("Evaluator is required for paid certificates."))
+		if self.paid_certificate and self.paid_course:
+			frappe.throw(_("A paid course includes its certificate, so it cannot be sold separately."))
 
-		if self.paid_certificate and not self.timezone:
-			frappe.throw(_("Timezone is required for paid certificates."))
+		if self.evaluation and not self.evaluator:
+			frappe.throw(_("Add a Grader under People to turn on evaluation."))
+
+		if self.evaluation and not self.timezone:
+			frappe.throw(_("Timezone is required for evaluations."))
 
 	def validate_amount_and_currency(self):
 		if self.paid_course and (cint(self.course_price) <= 0 or not self.currency):
@@ -131,16 +158,64 @@ class LMSCourse(Document):
 			]
 			self.card_gradient = random.choice(colors)
 
+	def validate_icon(self):
+		self.icon = (self.icon or "").strip()
+		if self.icon and (len(self.icon) > 64 or not ICON_NAME.fullmatch(self.icon)):
+			frappe.throw(_("{0} is not a Lucide icon name.").format(frappe.bold(self.icon)))
+
 	def on_update(self):
 		if not self.upcoming and self.has_value_changed("upcoming"):
 			self.send_email_to_interested_users()
+
+	def keep_ai_material(self):
+		"""Material reaches a course only through Learning's own code, which checks each file is
+		the author's and writes these fields directly. A save never changes them: a file named
+		here is one learners can download, so it cannot be someone else's private file."""
+		before = self.get_doc_before_save()
+		for field in AI_MATERIAL_FIELDS:
+			kept = before.get(field) if before else None
+			if self.get(field) != kept:
+				self.set(field, kept)
+
+	def on_trash(self):
+		for doctype in COURSE_OWNED_DOCTYPES:
+			frappe.db.delete(doctype, {"course": self.name})
+		self._remove_from_programs()
+		self._unlink_authored_work()
+		self._delete_outline()
+
+	def _remove_from_programs(self):
+		# Child rows fire no doc_events and the program is not saved, so recount here.
+		programs = frappe.get_all(
+			"LMS Program Course", {"course": self.name, "parenttype": "LMS Program"}, pluck="parent"
+		)
+		frappe.db.delete("LMS Program Course", {"course": self.name})
+		for program in set(programs):
+			count = frappe.db.count("LMS Program Course", {"parent": program, "parenttype": "LMS Program"})
+			frappe.db.set_value("LMS Program", program, "course_count", count)
+
+	def _unlink_authored_work(self):
+		"""Authored assessments and graded work outlive the course."""
+		frappe.db.set_value("LMS Quiz", {"course": self.name}, {"course": None, "lesson": None})
+		frappe.db.set_value("LMS Quiz Submission", {"course": self.name}, "course", None)
+		frappe.db.set_value(
+			"LMS Assignment Submission", {"course": self.name}, {"course": None, "lesson": None}
+		)
+		frappe.db.set_value("LMS Assignment", {"course": self.name}, "course", None)
+
+	def _delete_outline(self):
+		for chapter in frappe.get_all("Course Chapter", {"course": self.name}, pluck="name"):
+			# nosemgrep: lms-unjustified-ignore-permissions - the course delete was authorised; its chapters go with it
+			frappe.delete_doc("Course Chapter", chapter, ignore_permissions=True)
 
 	def on_payment_authorized(self, payment_status):
 		if payment_status in ["Authorized", "Completed"]:
 			update_payment_record("LMS Course", self.name)
 
 	def send_email_to_interested_users(self):
-		interested_users = frappe.get_all("LMS Course Interest", {"course": self.name}, ["name", "user"])
+		interested_users = frappe.get_all(
+			"LMS Course Interest", {"course": self.name, "email_sent": 0}, ["name", "user"]
+		)
 		subject = self.title + " is available!"
 		args = {
 			"title": self.title,
@@ -150,16 +225,25 @@ class LMSCourse(Document):
 		}
 
 		for user in interested_users:
-			args["first_name"] = frappe.db.get_value("User", user.user, "first_name")
-			email_args = frappe._dict(
-				recipients=user.user,
-				subject=subject,
-				header=[subject, "green"],
-				template="lms_course_interest",
-				args=args,
-				now=True,
-			)
-			frappe.enqueue(method=frappe.sendmail, queue="short", timeout=300, is_async=True, **email_args)
+			# sendmail only writes the Email Queue row, so the email commits or rolls
+			# back together with email_sent below.
+			try:
+				frappe.sendmail(
+					recipients=user.user,
+					subject=subject,
+					header=[subject, "green"],
+					template="lms_course_interest",
+					args={**args, "first_name": frappe.db.get_value("User", user.user, "first_name")},
+				)
+			except frappe.OutgoingEmailError:
+				# No outgoing email account: launch the course anyway and leave the
+				# remaining users unmarked, so a later launch emails them.
+				frappe.log_error(
+					title=f"Could not email interested users about {self.name}",
+					reference_doctype=self.doctype,
+					reference_name=self.name,
+				)
+				return
 			frappe.db.set_value("LMS Course Interest", user.name, "email_sent", True)
 
 	def autoname(self):

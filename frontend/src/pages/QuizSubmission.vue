@@ -1,6 +1,10 @@
 <template>
 	<PageHeader :breadcrumbs="breadcrumbs">
 		<template #actions>
+			<AssessmentAuthors
+				doctype="LMS Quiz"
+				:name="submissionDetails.doc?.quiz || null"
+			/>
 			<!-- The sentence is why the Save button is missing, so it has to stay
 			     reachable on a phone. A tooltip would not do it: there is no hover on
 			     a touch screen, so the header spells it out where it fits and hands
@@ -51,6 +55,7 @@
 						:label="__('Save')"
 						icon="lucide-check"
 						variant="solid"
+						:loading="submissionDetails.save.loading"
 						@click="saveSubmission()"
 					/>
 				</ShortcutTooltip>
@@ -59,6 +64,11 @@
 	</PageHeader>
 
 	<PageBody>
+		<span class="sr-only" role="status">{{ loadingAnnouncement }}</span>
+		<SkeletonLoader
+			v-if="submissionDetails.get.loading && !submissionDetails.doc"
+			variant="form"
+		/>
 		<!-- Questions read as the page; the sidebar is a margin note about who sat
 		     it and how it went, so it stacks under them once there is no room for
 		     a second column. PageBody owns the one scroll box.
@@ -68,15 +78,15 @@
 		     Top padding therefore belongs to each column: on the grid it would sit
 		     above the rule and leave the same gap again. -->
 		<div
-			v-if="submissionDetails.doc"
-			class="grid lg:flex-1 lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[auto_1fr]"
+			v-else-if="submissionDetails.doc"
+			class="grid lg:flex-1 @4xl:grid-cols-[minmax(0,1fr)_300px] @4xl:grid-rows-[auto_1fr]"
 		>
 			<!-- The rule belongs to this column, not to the sidebar blocks: they are
 			     only as tall as their own content, so a submission with no
 			     violations ended the line halfway down the page. Spanning both rows
 			     against a grid that fills the body carries it to the bottom. -->
 			<div
-				class="order-3 min-w-0 lg:order-none lg:col-start-1 lg:row-start-1 lg:row-span-2 lg:border-e"
+				class="order-3 min-w-0 lg:order-none @4xl:col-start-1 lg:row-start-1 @4xl:row-span-2 lg:border-e"
 			>
 				<h1 class="text-lg-semibold mb-4 px-5 pt-5 text-ink-gray-9 lg:pe-10">
 					{{ submissionDetails.doc.quiz_title }}
@@ -96,7 +106,7 @@
 					<div
 						v-for="(row, index) in submissionDetails.doc.result"
 						:key="row.name"
-						class="flex flex-col gap-3 px-5 py-3 lg:grid lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start lg:gap-10 lg:pe-10"
+						class="flex flex-col gap-3 px-5 py-3 @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_auto] lg:items-start lg:gap-10 lg:pe-10"
 					>
 						<div class="min-w-0 space-y-3">
 							<!-- The number runs inline with the question rather than beside
@@ -177,7 +187,7 @@
 			     them, so summary then log then questions. The explicit placement
 			     outranks order once there are two columns. -->
 			<aside
-				class="order-1 border-b lg:order-none lg:col-start-2 lg:row-start-1 lg:border-b-0"
+				class="order-1 border-b lg:order-none @4xl:col-start-2 lg:row-start-1 lg:border-b-0"
 			>
 				<div class="flex items-center gap-3 px-5 py-5">
 					<Avatar
@@ -235,7 +245,7 @@
 			     submission with no violations still gets one from the summary. -->
 			<aside
 				v-if="submissionDetails.doc.violation_count"
-				class="order-2 border-b px-5 py-5 lg:order-none lg:col-start-2 lg:row-start-2 lg:border-b-0 lg:border-t"
+				class="order-2 border-b px-5 py-5 lg:order-none @4xl:col-start-2 lg:row-start-2 lg:border-b-0 lg:border-t"
 			>
 				<details
 					:open="logOpen"
@@ -262,8 +272,12 @@
 					<div class="mt-4">
 						<!-- The rule runs behind the markers rather than between them,
 						     so the events read as one run of time. -->
+						<ListSkeleton
+							v-if="violationLog.loading && !violationLog.data"
+							:rows="2"
+						/>
 						<ol
-							v-if="violationLog.data?.length"
+							v-else-if="violationLog.data?.length"
 							class="border-s border-outline-gray-2 ps-4"
 						>
 							<li
@@ -280,9 +294,7 @@
 									"
 								/>
 								<div class="text-xs font-medium leading-5 text-ink-gray-7">
-									{{
-										violationEventLabels[entry.event_type] || entry.event_type
-									}}
+									{{ violationLabel(entry.event_type) }}
 								</div>
 								<div class="mt-0.5 flex items-center gap-1 text-xs leading-5">
 									<span
@@ -326,8 +338,7 @@
 											:src="safeUrl(entry.frame)"
 											:alt="
 												__('Camera at {0}').format(
-													violationEventLabels[entry.event_type] ||
-														entry.event_type
+													violationLabel(entry.event_type)
 												)
 											"
 											class="w-full rounded-4 border"
@@ -364,8 +375,13 @@ import {
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useDebounceFn, useMediaQuery } from '@vueuse/core'
 import { safeUrl } from '@/utils/safeUrl'
+import { violationLabel } from '@/utils/proctoring'
 import PageHeader from '@/components/Layouts/pages/PageHeader.vue'
+import AssessmentAuthors from '@/components/Assessment/AssessmentAuthors.vue'
 import PageBody from '@/components/Layouts/pages/PageBody.vue'
+import SkeletonLoader from '@/components/SkeletonLoader.vue'
+import ListSkeleton from '@/components/Skeletons/ListSkeleton.vue'
+import { useLoadingAnnouncement } from '@/utils/a11y'
 import HeaderButton from '@/components/HeaderButton.vue'
 import ShortcutTooltip from '@/components/ShortcutTooltip.vue'
 import {
@@ -380,7 +396,11 @@ const router = useRouter()
 const user = inject('$user')
 
 onMounted(() => {
-	if (!user.data?.is_instructor && !user.data?.is_moderator)
+	if (
+		!user.data?.is_instructor &&
+		!user.data?.is_moderator &&
+		!user.data?.is_evaluator
+	)
 		router.push({ name: 'Courses' })
 })
 
@@ -407,6 +427,11 @@ const submissionDetails = createDocumentResource({
 	auto: true,
 })
 
+const loadingAnnouncement = useLoadingAnnouncement(
+	() => submissionDetails.get.loading && !submissionDetails.doc,
+	() => (submissionDetails.doc ? __('Submission loaded') : '')
+)
+
 const violationLog = createResource({
 	url: 'lms.lms.doctype.lms_quiz.lms_quiz.get_quiz_violation_logs',
 	makeParams() {
@@ -429,23 +454,16 @@ const isOpenEnded = computed(() => !!openEndedCheck.data)
 // phone — so it is written once.
 const ownSubmissionNotice = __('You cannot grade your own submission.')
 
-const violationEventLabels = {
-	tab_switch: __('Tab switched'),
-	no_face: __('No face detected'),
-	multiple_faces: __('Multiple faces'),
-	focus_loss: __('Window focus lost'),
-	camera_disconnect: __('Camera disconnected'),
-}
-
 // The submission carries the member's id but not their picture, and the doc
-// lands after this page mounts, so the avatar is fetched once it does.
+// lands after this page mounts, so the avatar is fetched once it does. Course
+// Creators and Batch Evaluators cannot read User, so it comes from the
+// role-gated user search rather than frappe.client.get_value.
 const memberImageResource = createResource({
-	url: 'frappe.client.get_value',
+	url: 'lms.lms.api.search_users_by_role',
 	makeParams() {
 		return {
-			doctype: 'User',
-			filters: submissionDetails.doc?.member || '',
-			fieldname: 'user_image',
+			roles: ['LMS Student', 'Course Creator', 'Batch Evaluator', 'Moderator'],
+			names: [submissionDetails.doc?.member],
 		}
 	},
 	auto: false,
@@ -459,25 +477,32 @@ watch(
 	{ immediate: true }
 )
 
-const memberImage = computed(() => memberImageResource.data?.user_image || '')
+const memberImage = computed(
+	() => memberImageResource.data?.[0]?.user_image || ''
+)
 
-const formatDate = (value) => {
-	if (!value) return ''
-	return new Date(value).toLocaleDateString(undefined, {
-		year: 'numeric',
-		month: 'short',
-		day: 'numeric',
-	})
-}
+// The page language, not the browser's, so dates follow the site language;
+// Latin digits like the rest of the UI.
+const dateLocale = () => document.documentElement.lang || undefined
+const formatDate = (value) =>
+	value
+		? new Date(value).toLocaleDateString(dateLocale(), {
+				year: 'numeric',
+				month: 'short',
+				day: 'numeric',
+				numberingSystem: 'latn',
+		  })
+		: ''
 
-const formatTime = (value) => {
-	if (!value) return ''
-	return new Date(value).toLocaleTimeString(undefined, {
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-	})
-}
+const formatTime = (value) =>
+	value
+		? new Date(value).toLocaleTimeString(dateLocale(), {
+				hour: '2-digit',
+				minute: '2-digit',
+				second: '2-digit',
+				numberingSystem: 'latn',
+		  })
+		: ''
 
 // Matches the `lg` breakpoint the sidebar itself switches on. useScreenSize()
 // reports mobile below 640px, which would leave the log expanded through the
@@ -524,6 +549,8 @@ const isOwnSubmission = computed(
 
 const saveSubmission = (opts = {}) => {
 	if (isOwnSubmission.value) return
+	// Silent autosaves still run so the unmount flush is never dropped.
+	if (!opts.silent && submissionDetails.save.loading) return
 	submissionDetails.save.submit(
 		{},
 		{

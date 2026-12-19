@@ -11,8 +11,15 @@
 				{{ __('Add') }}
 			</Button>
 		</div>
-		<div v-if="assessments.data?.length" class="text-sm">
+		<ListSkeleton
+			v-if="!assessments.data && assessments.loading"
+			:rows="expected || 1"
+			:columns="3"
+			bordered
+		/>
+		<div v-else-if="assessments.data?.length" class="text-sm">
 			<ResponsiveListView
+				docked-banner
 				:columns="assessmentColumns"
 				:rows="assessments.data"
 				row-key="name"
@@ -35,6 +42,7 @@
 					<Button
 						variant="ghost"
 						:label="__('Delete')"
+						:loading="deleteAssessments.loading"
 						@click="removeAssessments(selections, unselectAll)"
 					>
 						<template #icon>
@@ -44,17 +52,25 @@
 				</template>
 			</ResponsiveListView>
 		</div>
-		<div v-else class="text-ink-gray-7">
-			{{ __('No assessments added to this batch') }}
-		</div>
+		<SectionEmptyState
+			v-else
+			icon="lucide-clipboard-list"
+			:message="
+				__(
+					'Add quizzes, assignments or programming exercises for students to complete during this batch.'
+				)
+			"
+		/>
 	</div>
 </template>
 <script setup>
-import { createResource, Button, Badge } from 'frappe-ui'
+import SectionEmptyState from '@/components/SectionEmptyState.vue'
+import { call, createResource, Button, Badge } from 'frappe-ui'
 import { computed, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { openBatchForm } from '@/composables/useBatchForms'
 import ResponsiveListView from '@/components/ResponsiveListView.vue'
+import ListSkeleton from '@/components/Skeletons/ListSkeleton.vue'
 
 const user = inject('$user')
 const readOnlyMode = window.read_only_mode
@@ -69,6 +85,11 @@ const props = defineProps({
 	canManage: {
 		type: Boolean,
 		default: false,
+	},
+	/** How many assessments the batch has, so the skeleton matches the list. */
+	expected: {
+		type: Number,
+		default: 0,
 	},
 	rows: {
 		type: Array,
@@ -104,17 +125,17 @@ const openAssessmentForm = () => {
 	openBatchForm(router, 'NewAssessment', props.batch, route.hash)
 }
 
+// Batch rows: removing one needs write on the batch, as adding it does. One at
+// a time, since each removal saves the same batch.
 const deleteAssessments = createResource({
-	url: 'lms.lms.api.delete_documents',
-	makeParams(values) {
-		return {
-			doctype: 'LMS Assessment',
-			documents: values.assessments,
-		}
+	async resourceFetcher({ params }) {
+		for (const name of params.assessments)
+			await call('frappe.client.delete', { doctype: 'LMS Assessment', name })
 	},
 })
 
 const removeAssessments = (selections, unselectAll) => {
+	if (deleteAssessments.loading) return
 	deleteAssessments.submit(
 		{ assessments: Array.from(selections) },
 		{

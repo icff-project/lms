@@ -2,7 +2,14 @@
 	<PageHeader
 		v-if="!fromLesson && !preview && !embedded"
 		:breadcrumbs="breadcrumbs"
-	/>
+	>
+		<template #actions>
+			<AssessmentAuthors
+				doctype="LMS Programming Exercise"
+				:name="exerciseID"
+			/>
+		</template>
+	</PageHeader>
 	<div
 		v-if="falconError"
 		class="flex items-center justify-between p-3 text-sm bg-surface-amber-1 text-ink-amber-2"
@@ -61,6 +68,7 @@ import {
 import { computed, inject, onMounted, ref, shallowRef, watch } from 'vue'
 import { useDebounceFn } from '@vueuse/core'
 import PageHeader from '@/components/Layouts/pages/PageHeader.vue'
+import AssessmentAuthors from '@/components/Assessment/AssessmentAuthors.vue'
 import ExerciseCodeEditor from '@/components/ProgrammingExercises/ExerciseCodeEditor.vue'
 import ExerciseWorkspace from '@/components/ProgrammingExercises/ExerciseWorkspace.vue'
 import ExerciseWorkspaceSkeleton from '@/components/ProgrammingExercises/ExerciseWorkspaceSkeleton.vue'
@@ -71,6 +79,8 @@ import router from '@/router'
 import { openSettings } from '@/utils'
 import { useSettings } from '@/stores/settings'
 import { getLmsRoute } from '@/utils/basePath'
+import { redirectToLogin } from '@/utils/login'
+import { markLessonProgress } from '@/utils/markLessonProgress'
 import { provideStudentView } from '@/composables/useStudentView'
 import type { UserResource } from '@/composables/useStudentView'
 import { useExerciseDraft } from '@/composables/useExerciseDraft'
@@ -371,10 +381,11 @@ const writeDraft = useDebounceFn(
 const checkIfUserIsPermitted = (doc: any = null) => {
 	if (props.embedded) return
 	if (!user.data) {
-		const redirectPath = getLmsRoute(
-			`programming-exercise-submission/${props.exerciseID}/${props.submissionID}`
+		redirectToLogin(
+			getLmsRoute(
+				`programming-exercise-submission/${props.exerciseID}/${props.submissionID}`
+			)
 		)
-		window.location.href = `/login?redirect-to=${redirectPath}`
 	}
 
 	if (!doc) return
@@ -555,6 +566,9 @@ const createSubmission = async () => {
 	// preview would otherwise write a real submission under the author's name.
 	if (props.preview) return
 	if (!results.value.length) return
+	// markLessonProgress reads the URL, which may be another lesson by the time
+	// the save lands.
+	const lessonPath = window.location.pathname
 	// Sent whole: the server runs the code the run here used and scores it itself
 	// rather than taking these results on trust, then strips the boilerplate to store.
 	return call<string>('lms.lms.api.create_programming_exercise_submission', {
@@ -574,6 +588,8 @@ const createSubmission = async () => {
 			}
 			const ran = results.value
 			await fetchSubmission(name)
+			if (props.embedded && window.location.pathname === lessonPath)
+				markLessonProgress()
 			if (showSavedResults(ran)) {
 				toast.warning(
 					__(

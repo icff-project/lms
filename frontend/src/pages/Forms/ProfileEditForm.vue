@@ -1,27 +1,24 @@
 <template>
-	<FormShell :title="__('Edit Profile')" @close="close">
+	<FormShell
+		:title="__('Edit Profile')"
+		:loading="!refusal && !profileData"
+		:message="refusal"
+		@close="close"
+	>
 		<template #header-action>
 			<Badge v-if="isDirty" theme="amber">
 				{{ __('Not Saved') }}
 			</Badge>
 		</template>
 		<template #default>
-			<div v-if="refusal" class="p-4 text-base text-ink-gray-6">
-				{{ refusal }}
-			</div>
-			<div v-else-if="!profileData" class="p-4 text-base text-ink-gray-6">
-				{{ __('Loading...') }}
-			</div>
 			<div
-				v-else
 				data-testid="profile-fields"
-				class="grid grid-cols-1 gap-6 text-base md:grid-cols-2 md:gap-10"
+				class="grid grid-cols-1 gap-6 text-base @2xl:grid-cols-2 md:gap-10"
 			>
 				<div class="space-y-4">
 					<Uploader
 						v-model="profile.image"
 						:label="__('Profile Image')"
-						:required="false"
 						shape="circle"
 					/>
 					<FormControl
@@ -39,7 +36,11 @@
 					<FormControl
 						v-model="profile.open_to"
 						type="select"
-						:options="[{ label: '', value: '' }, 'Work', 'Hiring']"
+						:options="[
+							{ label: '', value: '' },
+							{ label: __('Work'), value: 'Work' },
+							{ label: __('Hiring'), value: 'Hiring' },
+						]"
 						:label="__('Open to')"
 						:placeholder="__('Looking for new work or hiring talent?')"
 					/>
@@ -53,7 +54,7 @@
 						<RichTextEditor
 							:ariaLabelledby="bioLabelId"
 							:fixedMenu="true"
-							@change="(val) => (profile.bio = val)"
+							@change="setBio"
 							:content="profile.bio"
 							minHeight="280px"
 						/>
@@ -62,15 +63,13 @@
 			</div>
 		</template>
 		<template #actions>
-			<div v-if="!refusal && profileData" class="flex items-center justify-end">
-				<HeaderButton
-					data-testid="profile-save"
-					:label="__('Save')"
-					variant="solid"
-					:loading="updateProfile.loading"
-					@click="saveProfile()"
-				/>
-			</div>
+			<HeaderButton
+				data-testid="profile-save"
+				:label="__('Save')"
+				variant="solid"
+				:loading="updateProfile.loading"
+				@click="saveProfile()"
+			/>
 		</template>
 	</FormShell>
 </template>
@@ -145,6 +144,11 @@ const profile = reactive({
 // Every key above is a User fieldname except `image`, which edits `user_image`.
 const serverField = (key) => (key === 'image' ? 'user_image' : key)
 
+const EMPTY_EDITOR_HTML = '<p></p>'
+const setBio = (html) => {
+	profile.bio = html === EMPTY_EDITOR_HTML ? '' : html
+}
+
 const hasLanguageChanged = computed(
 	() => profile.language !== (profileData.value?.language ?? '')
 )
@@ -177,7 +181,7 @@ const validateMandatoryFields = () => {
 }
 
 const saveProfile = () => {
-	if (refusal.value || !profileData.value) return
+	if (refusal.value || !profileData.value || updateProfile.loading) return
 	if (validateMandatoryFields()) return
 
 	// Read before submitting: the computed is live against the parent resource,

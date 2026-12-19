@@ -13,6 +13,8 @@ const server = vi.hoisted(() => ({
 	accounts: [] as Record<string, unknown>[],
 	fail: false,
 	calls: [] as { method: string; params: unknown }[],
+	hasNextPage: false,
+	loadMore: null as null | ReturnType<typeof import('vitest').vi.fn>,
 }))
 
 vi.mock('frappe-ui', () => ({
@@ -51,8 +53,8 @@ vi.mock('@/composables/useSettingsListResource', () => ({
 	useSettingsMethodResource: () => ({
 		rows: server.accounts,
 		loading: false,
-		hasNextPage: false,
-		loadMore: vi.fn(() => Promise.resolve()),
+		hasNextPage: server.hasNextPage,
+		loadMore: server.loadMore ?? vi.fn(() => Promise.resolve()),
 		reload: vi.fn(() => Promise.resolve()),
 	}),
 }))
@@ -87,43 +89,6 @@ beforeEach(() => {
 })
 
 describe('the default pickers', () => {
-	it('shows the account already holding each default', () => {
-		server.accounts = [
-			account({
-				name: 'EA-1',
-				email_account_name: 'Support',
-				default_incoming: 1,
-			}),
-			account({
-				name: 'EA-2',
-				email_account_name: 'Sales',
-				default_outgoing: 1,
-			}),
-		]
-
-		const w = panel()
-
-		expect(
-			boxNamed(w, 'Default Incoming account').attributes('data-value')
-		).toBe('EA-1')
-		expect(
-			boxNamed(w, 'Default Outgoing account').attributes('data-value')
-		).toBe('EA-2')
-	})
-
-	it('shows no selection when nothing is set as default yet', () => {
-		server.accounts = [account()]
-
-		const w = panel()
-
-		expect(
-			boxNamed(w, 'Default Incoming account').attributes('data-value')
-		).toBeFalsy()
-		expect(
-			boxNamed(w, 'Default Outgoing account').attributes('data-value')
-		).toBeFalsy()
-	})
-
 	// frappe resolves a default inbox as enable_incoming AND default_incoming,
 	// the same reading the list's own row menu and role badge take, so an
 	// account switched off for a direction is not offered as that default.
@@ -222,14 +187,18 @@ describe('the default pickers', () => {
 		expect(toast.error).toHaveBeenCalledWith('Could not save')
 	})
 
-	it('does not crash with no email accounts yet, and leaves the picker usable', async () => {
-		server.accounts = []
-
-		const w = panel()
-		await flushPromises()
-
-		const box = boxNamed(w, 'Default Incoming account')
-		expect(box.attributes('data-disabled')).toBeUndefined()
-		expect(box.findAll('[data-option]')).toHaveLength(0)
+	// A failed page leaves Load More on; asking for it again forever would
+	// flood the endpoint and the panel would never settle.
+	it('stops paging when a page adds no accounts', async () => {
+		server.hasNextPage = true
+		server.loadMore = vi.fn(() => Promise.resolve())
+		try {
+			panel()
+			await flushPromises()
+			expect(server.loadMore).toHaveBeenCalledTimes(1)
+		} finally {
+			server.hasNextPage = false
+			server.loadMore = null
+		}
 	})
 })

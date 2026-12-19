@@ -1,26 +1,65 @@
 name: Server Tests
 on:
-  push:
-    branches:
-      - main
-      - develop
-      - main-hotfix
-    paths-ignore:
-      - "**.md"
-      - "lms/locale/**"
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "lms/locale/**"
+    paths:
+      - "**"
+      - "!**.md"
+      - "!lms/locale/**"
+      - "!frontend/**"
+      - "!**.vue"
+      - "!**.ts"
+      - "!**.js"
+      - "!**.css"
+      - "frontend/src/utils/lessonForm.ts"
+      - "frontend/src/directives/safeHtmlLevels.ts"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    name: Plan
+    if: github.event_name == 'pull_request'
+    runs-on: frappe-arc
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      full: ${{ steps.plan.outputs.full }}
+    steps:
+      - name: Install gh
+        # frappe-arc runners have no gh CLI.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gh
+      # Pull requests into develop and the hotfix branches skip this suite: it runs every hour
+      # on the branch instead (branch-status.yml on develop), and on the release pull request.
+      # A label runs it on one pull request. Labels are read live, so a re-run sees a new one.
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name]')
+          has() { jq -e --arg l "$1" 'index($l) != null' <<<"$labels" >/dev/null; }
+          full=false
+          if has all-tests || has fixes-develop; then full=true; fi
+          run=true
+          if [ "$BASE" = develop ] || [[ "$BASE" == *-hotfix ]]; then
+            run=false
+            if has "Run Server Tests" || has fixes-develop; then run=true; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "Base $BASE, labels $labels: run=$run full=$full"
+
   tests:
     name: Server Tests
-    runs-on: ubuntu-latest
+    needs: plan
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' || needs.plan.outputs.run == 'true')
+    runs-on: frappe-arc
+    timeout-minutes: 30
     services:
       redis:
         image: redis:alpine
@@ -39,37 +78,62 @@ jobs:
         with:
           fetch-depth: 2
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/uv
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+            ${{ runner.os }}-
+
       - name: Select tests
         id: select
         if: >-
           github.event_name == 'pull_request' &&
-          !contains(github.event.pull_request.labels.*.name, 'all-tests')
+          needs.plan.outputs.full != 'true'
         run: |
           set -euo pipefail
           git diff --name-status --no-renames HEAD^1 HEAD \
             | .github/helper/changed-tests.sh server >> "$GITHUB_OUTPUT"
 
-      - uses: ./.github/actions/setup-bench
-        with:
-          site: frappe.local
-          db-root-password: root
-          site-config: '{"allow_tests": true, "block_endpoints": 1}'
+      - name: Setup Pilot bench
+        shell: bash
+        env:
+          FRAPPE_BRANCH: develop
+          SITE: frappe.local
+        run: bash ${GITHUB_WORKSPACE}/.github/helper/install.sh
+
+      - name: Install app under test
+        shell: bash
+        working-directory: /home/runner/pilot/benches/frappe-bench
+        run: |
+          export PATH="$HOME/pilot/bin:$HOME/.local/bin:$PATH"
+          pilot get-app "${GITHUB_WORKSPACE}" --branch "${GITHUB_SHA}" --skip-assets
+          pilot install-app frappe.local lms
 
       - name: Run tests
         if: steps.select.outputs.mode != 'subset'
-        working-directory: /home/runner/frappe-bench
-        run: bench --site frappe.local run-tests --app lms --coverage
+        working-directory: /home/runner/pilot/benches/frappe-bench
+        run: pilot frappe --site frappe.local run-tests --app lms --coverage
 
       - name: Run changed tests
         if: steps.select.outputs.mode == 'subset'
-        working-directory: /home/runner/frappe-bench
+        working-directory: /home/runner/pilot/benches/frappe-bench
         env:
           MODULES: ${{ steps.select.outputs.tests }}
         run: |
           failed=0
           for module in $MODULES; do
             echo "::group::$module"
-            bench --site frappe.local run-tests --app lms --module "$module" \
+            pilot frappe --site frappe.local run-tests --app lms --module "$module" \
               || failed=1
             echo "::endgroup::"
           done
@@ -82,7 +146,7 @@ jobs:
         with:
           name: Server
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: /home/runner/frappe-bench/sites/coverage.xml
+          files: /home/runner/pilot/benches/frappe-bench/sites/coverage.xml
           # Coverage upload is informational; don't hard-fail CI when Codecov's
           # CLI GPG-key fetch flakes or when a fork PR has no CODECOV_TOKEN.
           fail_ci_if_error: false

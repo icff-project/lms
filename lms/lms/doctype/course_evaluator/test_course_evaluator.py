@@ -158,7 +158,11 @@ class TestTodaysSlots(BaseTestUtils):
 		)
 		cls.course = cls._create_course()
 		cls.evaluator = cls._create_evaluator_working_today()
-		frappe.db.set_value("LMS Course", cls.course.name, "evaluator", cls.evaluator.name)
+		frappe.db.set_value(
+			"LMS Course",
+			cls.course.name,
+			{"evaluator": cls.evaluator.name, "enable_certification": 1, "evaluation": 1},
+		)
 
 	@classmethod
 	def _create_evaluator_working_today(cls):
@@ -202,6 +206,7 @@ class TestTodaysSlots(BaseTestUtils):
 			"Student",
 			["LMS Student"],
 		)
+		self._create_enrollment(student.name, self.course.name)
 		frappe.set_user(student.name)
 
 		slots = self._todays_slots(get_schedule(self.course.name))

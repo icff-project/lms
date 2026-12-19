@@ -1,19 +1,35 @@
 <template>
 	<ListPage
 		:breadcrumbs="breadcrumbs"
-		:title="applicationCountLabel"
 		layout="list"
 		:columns="applicationColumns"
 		:rows="applicantRows"
-		:loading="applications.loading"
+		:loading="applications.list.loading"
 		:total-count="totalApplications.data ?? null"
 		:has-next-page="applications.hasNextPage"
 		:list-options="{ showTooltip: false, selectable: false }"
 		v-model:page-length="pageLength"
-		empty-name="Job Applications"
+		:empty-name="__('Job Applications')"
 		empty-icon="lucide-briefcase"
+		:empty-title="emptyState?.title"
+		:empty-description="emptyState?.description"
 		@load-more="applications.next()"
 	>
+		<template #name>
+			<span
+				v-if="totalApplications.data == null && !totalApplications.error"
+				class="relative inline-block w-32 motion-safe:animate-pulse"
+				aria-hidden="true"
+				data-testid="application-count-skeleton"
+			>
+				&nbsp;
+				<span
+					class="absolute inset-x-0 top-1/2 h-[0.7em] -translate-y-1/2 rounded-4 bg-surface-gray-3"
+				/>
+			</span>
+			<template v-else>{{ applicationCountLabel }}</template>
+		</template>
+
 		<template #filters>
 			<FormControl
 				v-model="search"
@@ -28,7 +44,19 @@
 		</template>
 
 		<template #cell="{ column, row, value }">
-			<div v-if="column.key === 'full_name'" class="flex items-center gap-x-3">
+			<div
+				v-if="column.key === 'full_name' && !users.data && !users.error"
+				class="flex items-center gap-x-3 motion-safe:animate-pulse"
+				aria-hidden="true"
+				data-testid="applicant-skeleton"
+			>
+				<span class="size-5 shrink-0 rounded-full bg-surface-gray-2" />
+				<span class="h-[0.7em] w-32 rounded-4 bg-surface-gray-2" />
+			</div>
+			<div
+				v-else-if="column.key === 'full_name'"
+				class="flex items-center gap-x-3"
+			>
 				<Avatar
 					size="sm"
 					:image="row['user_image']"
@@ -77,11 +105,6 @@
 				:placeholder="__('Enter email subject')"
 				required
 			/>
-			<FormControl
-				v-model="emailForm.replyTo"
-				:label="__('Reply To')"
-				:placeholder="__('Enter reply to email')"
-			/>
 			<div>
 				<InputLabel
 					:id="messageLabelId"
@@ -119,6 +142,7 @@ import { sessionStore } from '../stores/session'
 import ListPage from '@/components/Layouts/pages/ListPage.vue'
 import RichTextEditor from '@/components/RichTextEditor.vue'
 import { openExternal } from '@/utils/openExternal'
+import { submitResource } from '@/utils/resource'
 
 const dayjs = inject('$dayjs')
 const { brand } = sessionStore()
@@ -130,7 +154,6 @@ const pageLength = ref(24)
 const emailForm = reactive({
 	subject: '',
 	message: '',
-	replyTo: '',
 })
 
 const props = defineProps({
@@ -180,7 +203,7 @@ const totalApplications = createResource({
 	auto: true,
 	cache: ['totalApplications', props.job],
 	onError(err) {
-		toast.error(err.messages?.[0] || err)
+		toast.error(err.messages?.[0] || err.message)
 		console.error('Error fetching total applications:', err)
 	},
 })
@@ -208,21 +231,23 @@ const emailResource = createResource({
 			application: selectedApplicant.value.name,
 			subject: emailForm.subject,
 			message: emailForm.message,
-			reply_to: emailForm.replyTo || null,
 		}
 	},
 })
 
 const openEmailModal = (applicant) => {
 	selectedApplicant.value = applicant
-	emailForm.subject = `Job Application for ${applications.data?.[0]?.job_title} - ${applicant.full_name}`
-	emailForm.replyTo = ''
+	emailForm.subject = __('Job Application for {0} - {1}').format(
+		applications.data?.[0]?.job_title,
+		applicant.full_name
+	)
 	emailForm.message = ''
 	showEmailModal.value = true
 }
 
 const sendEmail = (close) => {
-	emailResource.submit(
+	return submitResource(
+		emailResource,
 		{},
 		{
 			validate() {
@@ -238,7 +263,7 @@ const sendEmail = (close) => {
 				close()
 			},
 			onError: (err) => {
-				toast.error(err.messages?.[0] || err)
+				toast.error(err.messages?.[0] || err.message)
 			},
 		}
 	)
@@ -265,6 +290,14 @@ const getActionOptions = (row) => {
 	return options
 }
 
+// Only the job's poster and moderators reach this page.
+const emptyState = {
+	title: __('No applications yet'),
+	description: __(
+		'People who apply to this job show up here. Share the job link to reach more applicants.'
+	),
+}
+
 const breadcrumbs = computed(() => [
 	{ label: __('Jobs'), route: { name: 'Jobs' } },
 	{
@@ -276,7 +309,9 @@ const breadcrumbs = computed(() => [
 
 const applicationCountLabel = computed(() => {
 	const count = totalApplications.data ?? 0
-	return `${count} ${count === 1 ? __('Application') : __('Applications')}`
+	return count === 1
+		? __('1 application')
+		: __('{0} applications').format(count)
 })
 
 const applicationColumns = computed(() => {
@@ -321,7 +356,7 @@ const applicantRows = computed(() => {
 
 usePageMeta(() => {
 	return {
-		title: `Applications - ${applications.data?.[0]?.job_title}`,
+		title: __('Applications - {0}').format(applications.data?.[0]?.job_title),
 		icon: brand.favicon,
 	}
 })

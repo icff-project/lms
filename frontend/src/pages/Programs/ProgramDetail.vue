@@ -3,17 +3,28 @@
 	<PageBody>
 		<template #name>
 			<span class="flex items-center gap-x-2">
+				<span
+					v-if="isPending"
+					class="relative w-48 motion-safe:animate-pulse"
+					aria-hidden="true"
+					data-testid="program-title-skeleton"
+				>
+					&nbsp;
+					<span
+						class="absolute inset-x-0 top-1/2 h-[0.7em] -translate-y-1/2 rounded-4 bg-surface-gray-3"
+					/>
+				</span>
 				{{ program.data?.name }}
 
 				<Badge
-					v-if="program.data"
+					v-if="program.data?.is_member"
 					:theme="program.data.progress < 100 ? 'amber' : 'green'"
 				>
-					{{ program.data.progress }}% {{ __('completed') }}
+					{{ __('{0}% completed').format(program.data.progress) }}
 				</Badge>
 
 				<template v-if="program.data?.enforce_course_order">
-					<Tooltip side="right" :text="courseOrderNote">
+					<Tooltip :side="inlineEndSide()" :text="courseOrderNote">
 						<span
 							class="lucide-info size-3 cursor-pointer"
 							aria-hidden="true"
@@ -24,8 +35,19 @@
 			</span>
 		</template>
 
-		<div v-if="program.data" class="px-5 pb-10">
-			<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 mb-5">
+		<span class="sr-only" role="status">{{ loadingAnnouncement }}</span>
+		<CardGridSkeleton
+			v-if="isPending"
+			image
+			:lines="4"
+			footer
+			columns="@2xl:grid-cols-2 @4xl:grid-cols-3 @6xl:grid-cols-4"
+			class="px-5 pb-10"
+		/>
+		<div v-else-if="program.data?.is_member" class="px-5 pb-10">
+			<div
+				class="grid grid-cols-1 @2xl:grid-cols-2 @4xl:grid-cols-3 @6xl:grid-cols-4 gap-5 mb-5"
+			>
 				<div
 					v-for="(course, index) in program.data.courses"
 					:key="course.name"
@@ -61,52 +83,53 @@
 	</PageBody>
 </template>
 <script setup lang="ts">
-import { computed, inject, onMounted, useId } from 'vue'
+import { computed, useId } from 'vue'
+import { inlineEndSide } from '@/utils/textDirection'
 import PageHeader from '@/components/Layouts/pages/PageHeader.vue'
 import PageBody from '@/components/Layouts/pages/PageBody.vue'
-import { Badge, call, createResource, Tooltip, usePageMeta } from 'frappe-ui'
+import { Badge, createResource, Tooltip, usePageMeta } from 'frappe-ui'
+import { useFlowChanges } from '@/composables/useFlowChanges'
 import { sessionStore } from '@/stores/session'
 
 import { useRouter } from 'vue-router'
 import CourseCard from '@/components/CourseCard.vue'
+import CardGridSkeleton from '@/components/Skeletons/CardGridSkeleton.vue'
+import { useLoadingAnnouncement } from '@/utils/a11y'
 import type { CourseDetails } from '@/types/api'
 
 const { brand } = sessionStore()
 const router = useRouter()
-const user = inject<any>('$user')
 
 const props = defineProps<{
 	programName: string
 }>()
 
-onMounted(() => {
-	checkIfEnrolled()
-})
-
-const checkIfEnrolled = () => {
-	call('frappe.client.get_value', {
-		doctype: 'LMS Program Member',
-		filters: {
-			member: user.data.name,
-			parent: props.programName,
-		},
-		parent: 'LMS Program',
-		fieldname: 'name',
-	}).then((data: { name: string }) => {
-		if (data.name) {
-			program.reload()
-		} else {
-			router.push({ name: 'Programs' })
-		}
-	})
-}
-
+// Members only: get_program_details says whether the viewer is one.
 const program = createResource({
 	url: 'lms.lms.utils.get_program_details',
 	params: {
 		program_name: props.programName,
 	},
+	auto: true,
+	onSuccess(data: { is_member?: boolean }) {
+		if (!data.is_member) router.push({ name: 'Programs' })
+	},
+	onError() {
+		router.push({ name: 'Programs' })
+	},
 })
+useFlowChanges({
+	doctypes: ['LMS Program'],
+	name: () => props.programName,
+	reload: () => program.reload(),
+})
+
+const isPending = computed(() => program.loading && !program.data)
+
+const loadingAnnouncement = useLoadingAnnouncement(
+	() => program.loading,
+	() => (program.data ? __('Program loaded') : '')
+)
 
 const courseOrderNote = __(
 	'Courses must be completed in order. You can only start the next course after completing the previous one.'

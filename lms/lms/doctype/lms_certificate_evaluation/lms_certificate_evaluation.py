@@ -8,7 +8,8 @@ from frappe.model.mapper import get_mapped_doc
 from frappe.query_builder import Bracket
 from pypika.terms import LiteralValue
 
-from lms.lms.utils import get_evaluator, has_moderator_role
+from lms.lms.people import can_grade, is_grader
+from lms.lms.utils import has_moderator_role
 
 
 class LMSCertificateEvaluation(Document):
@@ -64,9 +65,15 @@ def has_permission(doc, ptype="read", user=None):
 			["evaluator", "member", "course", "batch_name"],
 			as_dict=True,
 		)
-		if not stored or not is_assigned_evaluator(stored, user):
+		if not stored:
 			return False
-		return ptype == "delete" or is_assigned_evaluator(doc, user)
+		if ptype == "delete":
+			return is_assigned_evaluator(stored, user)
+		# A write may come from whoever evaluates the stored row's course/batch now,
+		# not only its previous grader, so a reassigned evaluator can regrade it.
+		if not can_evaluate(user, stored.member, stored.course, stored.batch_name):
+			return False
+		return is_assigned_evaluator(doc, user)
 
 	return False
 
@@ -78,10 +85,11 @@ def is_assigned_evaluator(evaluation, user):
 
 
 def can_evaluate(user: str, member: str, course: str, batch_name: str | None = None) -> bool:
-	"""The course/batch's evaluator, or the evaluator on the member's live certificate request."""
-	if get_evaluator(course, batch_name) == user:
+	"""A Grader of the course/batch, or the evaluator on the member's live certificate
+	request. Either way only a Batch Evaluator grades."""
+	if is_grader(user, course, batch_name):
 		return True
-	if not (member and course):
+	if not (member and course) or not can_grade(user):
 		return False
 	return bool(
 		frappe.db.exists(

@@ -1,5 +1,4 @@
 import { LMSSidebarItem } from './LMSSidebarItem'
-import { PaymentCountry } from './PaymentCountry'
 
 export interface LMSSettings {
 	creation: string
@@ -24,16 +23,10 @@ export interface LMSSettings {
 	default_home?: 0 | 1
 	/**	Send calendar invite for evaluations : Check	*/
 	send_calendar_invite_for_evaluations?: 0 | 1
-	/**	Default Currency : Link - Currency	*/
+	/**	Primary Currency : Link - Currency	*/
 	default_currency?: string
 	/**	Apply GST for India : Check	*/
 	apply_gst?: 0 | 1
-	/**	Show USD Equivalent : Check	*/
-	show_usd_equivalent?: 0 | 1
-	/**	Primary Countries : Table MultiSelect - Payment Country	*/
-	exception_country?: PaymentCountry[]
-	/**	Apply Rounding on Equivalent : Check	*/
-	apply_rounding?: 0 | 1
 	/**	Batch Confirmation Template : Link - Email Template	*/
 	batch_confirmation_template?: string
 	/**	Courses : Check	*/
@@ -90,6 +83,16 @@ export interface LMSSettings {
 	certified_members?: 0 | 1
 	/**	Prevent Skipping Videos : Check	*/
 	prevent_skipping_videos?: 0 | 1
+	/**	Enforce Programming Exercise Completion : Check	*/
+	enforce_programming_exercise_completion?: 0 | 1
+	/**	Enforce Quiz Passing : Check	*/
+	enforce_quiz_passing?: 0 | 1
+	/**	Enforce Open-ended Quiz Passing : Check	*/
+	enforce_open_ended_quiz_passing?: 0 | 1
+	/**	Enforce Assignment Passing : Check	*/
+	enforce_assignment_passing?: 0 | 1
+	/**	Enforce Programming Exercise Passing : Check	*/
+	enforce_programming_exercise_passing?: 0 | 1
 	/**	Programming Exercises : Check	*/
 	programming_exercises?: 0 | 1
 	/**	Contact Us Email : Data	*/

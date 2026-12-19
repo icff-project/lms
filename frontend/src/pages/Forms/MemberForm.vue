@@ -2,13 +2,11 @@
 	<FormShell
 		:title="isEdit ? __('Edit Member') : __('New Member')"
 		size="lg"
+		:message="refusal"
 		@close="close"
 	>
 		<template #default>
-			<div v-if="refusal" class="p-4 text-base text-ink-gray-6">
-				{{ refusal }}
-			</div>
-			<div v-else data-testid="member-fields" class="space-y-4">
+			<div data-testid="member-fields" class="space-y-4">
 				<FormControl
 					v-model="member.email"
 					:label="__('Email')"
@@ -22,14 +20,14 @@
 					<FormControl
 						v-model="member.first_name"
 						:label="__('First Name')"
-						placeholder="Jane"
+						:placeholder="__('Jane')"
 						type="text"
 						class="w-full"
 					/>
 					<FormControl
 						v-model="member.last_name"
 						:label="__('Last Name')"
-						placeholder="Doe"
+						:placeholder="__('Doe')"
 						type="text"
 						class="w-full"
 					/>
@@ -38,24 +36,27 @@
 					<div class="text-p-sm-medium text-ink-gray-7">
 						{{ __('Roles') }}
 					</div>
-					<RoleSwitches
-						:model-value="roles"
-						@toggle="(key, value) => (roles[key] = value)"
-					/>
+					<SkeletonOverlay :active="memberFetch.loading && !memberFetch.data">
+						<template #skeleton>
+							<FormSkeleton :fields="0" :switches="4" :columns="2" />
+						</template>
+						<RoleSwitches
+							:model-value="roles"
+							@toggle="(key, value) => (roles[key] = value)"
+						/>
+					</SkeletonOverlay>
 				</div>
 			</div>
 		</template>
 		<template #actions>
-			<div v-if="!refusal" class="flex items-center justify-end">
-				<HeaderButton
-					data-testid="member-save"
-					:label="isEdit ? __('Save') : __('Create')"
-					variant="solid"
-					:loading="submitting"
-					:disabled="isEdit && !memberRow"
-					@click="submit()"
-				/>
-			</div>
+			<HeaderButton
+				data-testid="member-save"
+				:label="isEdit ? __('Save') : __('Create')"
+				variant="solid"
+				:loading="submitting"
+				:disabled="isEdit && !memberRow"
+				@click="submit()"
+			/>
 		</template>
 	</FormShell>
 </template>
@@ -63,9 +64,10 @@
 import { call, createResource, FormControl, toast } from 'frappe-ui'
 import type { FrappeResourceError } from 'frappe-ui'
 import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
-import { useOnboarding } from '@framework/ui/components/Onboarding/index'
 import { useTelemetry } from '@framework/ui/telemetry/index'
 import RoleSwitches from '@/components/Controls/RoleSwitches.vue'
+import FormSkeleton from '@/components/Skeletons/FormSkeleton.vue'
+import SkeletonOverlay from '@/components/Skeletons/SkeletonOverlay.vue'
 import FormShell from '@/components/FormShell.vue'
 import HeaderButton from '@/components/HeaderButton.vue'
 import { useFormRoute } from '@/composables/useFormRoute'
@@ -84,7 +86,6 @@ const props = defineProps<{ memberID: string }>()
 
 const user = inject<SessionUser>('$user')!
 const { capture } = useTelemetry()
-const { updateOnboardingStep } = useOnboarding('learning')
 
 // House style for a route that serves both create and edit
 // (`/job-opening/:jobName/edit`, JobForm.vue:147-149).
@@ -214,7 +215,6 @@ const addMember = async () => {
 
 		await assignRoles(created.name)
 
-		if (user.data?.is_system_manager) updateOnboardingStep('invite_students')
 		capture('user_added')
 		toast.success(__('Member added successfully'))
 		reloadMembers()

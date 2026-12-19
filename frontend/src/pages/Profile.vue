@@ -1,4 +1,5 @@
 <template>
+	<span class="sr-only" role="status">{{ loadingAnnouncement }}</span>
 	<NoPermission v-if="!$user.data" />
 	<div v-else-if="profile.data">
 		<PageHeader :breadcrumbs="breadcrumbs">
@@ -8,6 +9,7 @@
 					variant="ghost"
 					:label="__('Refresh session')"
 					icon="lucide-refresh-ccw"
+					:loading="isRefreshingSession"
 					@click="reloadUser()"
 				/>
 			</template>
@@ -18,8 +20,9 @@
 			:read-only="readOnlyMode"
 			@select="(imageUrl) => coverImage.submit({ url: imageUrl })"
 		/>
-		<div class="mx-auto -mt-10 md:-mt-4 max-w-4xl translate-x-0 px-5">
-			<div class="flex flex-col md:flex-row items-center">
+		<div class="mx-auto -mt-10 max-w-4xl px-5">
+			<!-- Only the avatar overlaps the cover: the name starts below it. -->
+			<div class="flex flex-col items-center @2xl:flex-row @2xl:items-start">
 				<div>
 					<ProfileAvatar
 						:image="profile.data.user_image"
@@ -27,29 +30,46 @@
 						:open-to="profile.data.open_to"
 					/>
 				</div>
-				<div class="ms-6 mt-5">
+				<div
+					class="mt-5 min-w-0 text-center @2xl:mt-12 @2xl:ms-6 @2xl:text-start"
+				>
 					<h1 class="text-4xl-semibold text-ink-gray-9">
 						{{ profile.data.full_name }}
 					</h1>
-					<div class="text-base text-ink-gray-7 mt-1">
+					<div
+						v-if="profile.data.headline"
+						class="mt-1 text-p-base text-ink-gray-7"
+					>
 						{{ profile.data.headline }}
 					</div>
 					<ProfileSocialLinks
+						v-if="
+							profile.data.twitter ||
+							profile.data.linkedin ||
+							profile.data.github
+						"
 						:twitter="profile.data.twitter"
 						:linkedin="profile.data.linkedin"
 						:github="profile.data.github"
 					/>
 				</div>
-				<Button
+				<div
 					v-if="isSessionUser() && !readOnlyMode"
-					class="mt-3 sm:mt-0 md:ms-auto"
-					@click="editProfile()"
+					class="mt-3 flex shrink-0 items-center gap-2 @2xl:mt-12 @2xl:ms-auto"
 				>
-					<template #prefix>
-						<span class="lucide-edit size-4 text-ink-gray-7" />
-					</template>
-					{{ __('Edit Profile') }}
-				</Button>
+					<Button @click="editProfile()">
+						<template #prefix>
+							<span class="lucide-edit size-4 text-ink-gray-7" />
+						</template>
+						{{ __('Edit Profile') }}
+					</Button>
+					<Button @click="showPasswordDialog = true">
+						<template #prefix>
+							<span class="lucide-key-round size-4 text-ink-gray-7" />
+						</template>
+						{{ __('Change password') }}
+					</Button>
+				</div>
 			</div>
 
 			<div class="mb-4 mt-10">
@@ -59,19 +79,33 @@
 					v-model="activeTab"
 				/>
 			</div>
+			<SkeletonLoader
+				v-if="awaitingEmail"
+				:lines="4"
+				class="mb-10 mt-7"
+				data-testid="profile-tab-skeleton"
+			/>
 			<router-view
-				v-if="!awaitingEmail"
+				v-else-if="!onBlockedEvaluatorTab"
 				:profile="profile"
 				:key="profile.data.username"
 			/>
 		</div>
+		<ChangePasswordDialog
+			v-if="isSessionUser()"
+			v-model:open="showPasswordDialog"
+		/>
 	</div>
-	<NotFound v-else-if="(profile.fetched || profile.error) && !profile.data" />
+	<NotFound v-else-if="profile.fetched || profile.error" />
+	<div v-else aria-hidden="true">
+		<SkeletonLoader variant="header" />
+		<div class="h-[130px] bg-surface-gray-2 motion-safe:animate-pulse" />
+		<SkeletonLoader :lines="6" class="mx-auto max-w-4xl p-5" />
+	</div>
 </template>
 <script setup>
 import {
 	Button,
-	call,
 	createResource,
 	TabButtons,
 	toast,
@@ -90,13 +124,18 @@ import NotFound from '@/pages/NotFound.vue'
 import ProfileAvatar from '@/components/Profile/ProfileAvatar.vue'
 import ProfileCover from '@/components/Profile/ProfileCover.vue'
 import ProfileSocialLinks from '@/components/Profile/ProfileSocialLinks.vue'
+import ChangePasswordDialog from '@/components/Profile/ChangePasswordDialog.vue'
+import SkeletonLoader from '@/components/SkeletonLoader.vue'
+import { useLoadingAnnouncement } from '@/utils/a11y'
 import { openFormRoute } from '@/composables/useFormRoute'
+import { submitResource } from '@/utils/resource'
 
 const { user, brand } = sessionStore()
 const $user = inject('$user')
 const route = useRoute()
 const router = useRouter()
 const activeTab = ref('')
+const showPasswordDialog = ref(false)
 const readOnlyMode = window.read_only_mode
 const { isMobile } = useScreenSize()
 
@@ -139,6 +178,11 @@ const settleEmail = (username, name) => {
 	resolvedEmail.value = { username, name }
 	applyResolvedEmail()
 }
+
+const loadingAnnouncement = useLoadingAnnouncement(
+	() => !profile.data && !profile.error,
+	() => (profile.data ? __('Profile loaded') : '')
+)
 
 const profileEmail = createResource({ url: 'frappe.client.get_value' })
 
@@ -190,7 +234,7 @@ const setActiveTab = () => {
 			activeTab.value = convertToTitleCase(section)
 		}
 	})
-	if (!activeTab.value) activeTab.value = 'About'
+	if (!activeTab.value || onBlockedEvaluatorTab.value) activeTab.value = 'About'
 }
 
 // The edit form is a child route, not a tab, and `edit` matches none of the tab
@@ -210,7 +254,8 @@ watchEffect(() => {
 	// push carries no hash. That took '#settings/<slug>' straight back off the
 	// URL, so settings never opened on this page.
 	if (!target || route.name === target.name) return
-	router.push(target)
+	if (onBlockedEvaluatorTab.value) router.replace(target)
+	else router.push(target)
 })
 
 watch(
@@ -241,12 +286,28 @@ const canSeeEvaluatorTabs = () => {
 	return $user.data?.is_evaluator && isSessionUser()
 }
 
-const isEvaluatorOrModerator = () => {
-	return (
-		profile.data?.roles?.includes('Batch Evaluator') ||
-		profile.data?.roles?.includes('Moderator')
-	)
+// Only a Batch Evaluator can be picked as a course or batch evaluator, so only
+// their profile has availability. Moderator alone lets you edit it, not have it.
+const profileCanEvaluate = () => {
+	return Boolean(profile.data?.roles?.includes('Batch Evaluator'))
 }
+
+const showEvaluatorTabs = () => canSeeEvaluatorTabs() && profileCanEvaluate()
+
+const EVALUATOR_TABS = ['ProfileEvaluator', 'ProfileEvaluationSchedule']
+
+// A deep link to /slots or /schedule is sent to About once the profile it names
+// is known and can't show them.
+const onBlockedEvaluatorTab = computed(
+	() =>
+		EVALUATOR_TABS.includes(route.name) &&
+		profile.data?.username === props.username &&
+		!showEvaluatorTabs()
+)
+
+watch(onBlockedEvaluatorTab, (blocked) => {
+	if (blocked) activeTab.value = 'About'
+})
 
 const getTabButtons = () => {
 	let buttons = [
@@ -257,25 +318,42 @@ const getTabButtons = () => {
 		buttons.push({ label: __('Roles'), value: 'Roles' })
 	}
 
-	if (canSeeEvaluatorTabs() && isEvaluatorOrModerator()) {
+	if (showEvaluatorTabs()) {
 		buttons.push({ label: __('Slots'), value: 'Slots' })
 		buttons.push({ label: __('Schedule'), value: 'Schedule' })
 	}
 	return buttons
 }
 
+const clearSession = createResource({ url: 'frappe.sessions.clear' })
+
+const isRefreshingSession = computed(
+	() => clearSession.loading || $user.loading
+)
+
+const reportRefreshFailure = (err) => {
+	toast.error(__('Failed to refresh session'))
+	console.error(err)
+}
+
 const reloadUser = () => {
-	call('frappe.sessions.clear')
-		.then(() => {
-			$user.reload().then(() => {
-				profile.reload()
-				toast.success(__('Session refreshed successfully'))
-			})
-		})
-		.catch((err) => {
-			toast.error(__('Failed to refresh session'))
-			console.error(err)
-		})
+	if (isRefreshingSession.value) return
+	submitResource(
+		clearSession,
+		{},
+		{
+			onSuccess() {
+				return $user
+					.reload()
+					.then(() => {
+						profile.reload()
+						toast.success(__('Session refreshed successfully'))
+					})
+					.catch(reportRefreshFailure)
+			},
+			onError: reportRefreshFailure,
+		}
+	)
 }
 
 const breadcrumbs = computed(() => {

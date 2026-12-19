@@ -23,7 +23,8 @@
 					</div>
 				</div>
 			</div>
-			<div class="divide-y text-base">
+			<ModalLoading v-if="participants.loading && !participants.data" />
+			<div v-else class="divide-y text-base">
 				<component
 					:is="participant.member_username ? 'router-link' : 'div'"
 					v-for="participant in participants.data"
@@ -54,7 +55,7 @@
 						<div>
 							{{ dayjs(participant.left_at).format('HH:mm a') }}
 						</div>
-						<div>{{ participant.duration }} {{ __('minutes') }}</div>
+						<div>{{ __('{0} minutes').format(participant.duration) }}</div>
 					</div>
 				</component>
 			</div>
@@ -62,6 +63,7 @@
 	</Dialog>
 </template>
 <script setup lang="ts">
+import ModalLoading from '@/components/ModalLoading.vue'
 import { Avatar, createListResource, Dialog } from 'frappe-ui'
 import { inject } from 'vue'
 import { profileRoute } from '@/utils/routes'
@@ -93,6 +95,8 @@ const participants = createListResource({
 		'left_at',
 		'duration',
 	],
+	// Everyone who attended, not the default page of 20.
+	pageLength: 10000,
 	auto: true,
 })
 </script>

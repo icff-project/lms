@@ -9,13 +9,19 @@ from frappe.model.naming import make_autoname
 from frappe.utils import nowdate
 from pypika import Case
 
-from lms.lms.permissions import is_site_administrator
-from lms.lms.utils import get_evaluator
+from lms.lms.people import is_grader
+from lms.lms.permissions import certifies, is_site_administrator
 
 
 class LMSCertificate(Document):
 	def validate(self):
-		self.validate_criteria()
+		# Eligibility is checked when a certificate is issued or re-homed, not on
+		# every edit: changing the expiry of an issued certificate must not fail
+		# because the member's progress or enrolment has changed since.
+		if self.is_new() or any(
+			self.has_value_changed(field) for field in ("member", "course", "batch_name")
+		):
+			self.validate_criteria()
 		self.validate_duplicate_certificate()
 
 	def autoname(self):
@@ -36,12 +42,22 @@ class LMSCertificate(Document):
 		template = "certification"
 		custom_template = frappe.db.get_single_value("LMS Settings", "certification_template")
 
+		batch_title = (
+			self.batch_title
+			or (frappe.db.get_value("LMS Batch", self.batch_name, "title") if self.batch_name else "")
+			or ""
+		)
+		course_title = frappe.db.get_value("LMS Course", self.course, "title") if self.course else ""
+
 		args = {
 			"member_name": self.member_name,
 			"course_name": self.course,
-			"course_title": frappe.db.get_value("LMS Course", self.course, "title"),
+			"course_title": course_title or batch_title,
+			"batch_name": self.batch_name,
+			"batch_title": batch_title,
 			"name": self.name,
 			"template": self.template,
+			"doc": self,
 		}
 
 		if custom_template:
@@ -86,8 +102,11 @@ class LMSCertificate(Document):
 					_("Certification cannot be issued as the member is not enrolled in this course.")
 				)
 
-			completion_certificate = frappe.db.get_value("LMS Course", self.course, "enable_certification")
-			if completion_certificate:
+			# An evaluator issues an evaluated course's certificate whatever the progress.
+			course = frappe.db.get_value(
+				"LMS Course", self.course, ["enable_certification", "evaluation"], as_dict=True
+			)
+			if course.enable_certification and not course.evaluation:
 				progress = frappe.db.get_value(
 					"LMS Enrollment", {"course": self.course, "member": self.member}, "progress"
 				)
@@ -122,13 +141,16 @@ class LMSCertificate(Document):
 				)
 
 	def validate_batch_duplicates(self):
-		if self.batch_name:
+		# A course certificate is one per batch of that course, which the course
+		# check covers; this one is for the certificate of the batch as a whole.
+		if self.batch_name and not self.course:
 			batch_duplicates = frappe.get_all(
 				"LMS Certificate",
 				filters={
 					"member": self.member,
 					"name": ["!=", self.name],
 					"batch_name": self.batch_name,
+					"course": ["is", "not set"],
 				},
 				fields=["name", "batch_name", "batch_title"],
 			)
@@ -158,14 +180,14 @@ def has_website_permission(doc, ptype, user, verbose=False):
 	return ptype in ["read", "print"] and bool(doc.published)
 
 
-def get_latest_certificate(member, course):
+def get_latest_certificate(member, course, *, for_update=False):
 	"""A member can hold one certificate per batch of a course plus one
 	course-level (no batch) certificate; prefer the course-level one, else
 	the most recently issued."""
 	Certificate = frappe.qb.DocType("LMS Certificate")
 	no_batch = Certificate.batch_name.isnull() | (Certificate.batch_name == "")
 	has_batch = Case().when(no_batch, 0).else_(1)
-	rows = (
+	query = (
 		frappe.qb.from_(Certificate)
 		.select(Certificate.name, Certificate.template, Certificate.issue_date)
 		.where(Certificate.member == member)
@@ -174,19 +196,23 @@ def get_latest_certificate(member, course):
 		.orderby(Certificate.issue_date, order=frappe.qb.desc)
 		.orderby(Certificate.creation, order=frappe.qb.desc)
 		.limit(1)
-		.run(as_dict=True)
 	)
+	if for_update:
+		query = query.for_update()
+	rows = query.run(as_dict=True)
 	return rows[0] if rows else None
 
 
-def is_certified(course):
-	certificate = get_latest_certificate(frappe.session.user, course)
+def is_certified(course, *, for_update=False):
+	certificate = get_latest_certificate(frappe.session.user, course, for_update=for_update)
 	return certificate.name if certificate else None
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_certificate(course: str):
-	certificate = is_certified(course)
+	# Serialize requests for the same course before checking for an existing certificate.
+	frappe.db.get_value("LMS Course", course, "name", for_update=True)
+	certificate = is_certified(course, for_update=True)
 	if certificate:
 		return frappe.db.get_value(
 			"LMS Certificate", certificate, ["name", "course", "template"], as_dict=True
@@ -200,12 +226,25 @@ def create_certificate(course: str):
 				"doctype": "LMS Certificate",
 				"member": frappe.session.user,
 				"course": course,
+				"batch_name": get_enrollment_batch(course, frappe.session.user),
 				"issue_date": nowdate(),
 				"template": default_certificate_template,
 			}
 		)
 		certificate.save(ignore_permissions=True)
 		return certificate
+
+
+def get_enrollment_batch(course: str, member: str) -> str | None:
+	"""The batch a member took the course through, which a certificate for it names.
+	None once they were removed from it: that keeps the course enrollment, which
+	still names the batch, and a certificate naming it would be refused."""
+	batch = frappe.db.get_value(
+		"LMS Enrollment", {"course": course, "member": member}, "enrollment_from_batch"
+	)
+	if batch and frappe.db.exists("LMS Batch Enrollment", {"batch": batch, "member": member}):
+		return batch
+	return None
 
 
 def get_default_certificate_template():
@@ -229,30 +268,76 @@ def get_default_certificate_template():
 
 
 def validate_certification_eligibility(course):
-	if not frappe.db.exists("LMS Enrollment", {"course": course, "member": frappe.session.user}):
+	enrollment = frappe.db.get_value(
+		"LMS Enrollment",
+		{"course": course, "member": frappe.session.user},
+		["progress", "purchased_certificate"],
+		as_dict=True,
+	)
+	if not enrollment:
 		frappe.throw(_("You are not enrolled in this course."))
 
-	if not frappe.db.get_value("LMS Course", course, "enable_certification"):
+	settings = frappe.db.get_value(
+		"LMS Course", course, ["enable_certification", "evaluation", "paid_certificate"], as_dict=True
+	)
+	if not settings.enable_certification:
 		frappe.throw(_("Certification is not enabled for this course."))
 
-	progress = frappe.db.get_value(
-		"LMS Enrollment", {"course": course, "member": frappe.session.user}, "progress"
-	)
-	if progress < 100:
+	if settings.evaluation:
+		frappe.throw(_("An evaluator issues this certificate after your evaluation."))
+
+	if settings.paid_certificate and not enrollment.purchased_certificate:
+		frappe.throw(_("Buy the certificate before you get it."))
+
+	if enrollment.progress < 100:
 		frappe.throw(_("You have not completed the course yet."))
 
 
 def has_permission(doc, ptype="read", user=None):
 	user = user or frappe.session.user
 	roles = frappe.get_roles(user)
-	if is_site_administrator(user) or "Moderator" in roles or "Course Creator" in roles:
+	if is_site_administrator(user) or "Moderator" in roles:
 		return True
-	if "Batch Evaluator" in roles:
-		return ptype in ("read", "select", "print") or is_assigned_evaluator(doc, ptype, user)
-	if ptype not in ("read", "select", "print"):
+	if ptype in ("read", "select", "print"):
+		if "Course Creator" in roles or "Batch Evaluator" in roles:
+			return True
+		# A learner reads their own certificate before it is published, whoever issued it.
+		return doc.member == user or bool(doc.published)
+	if "Course Creator" in roles and is_course_or_batch_author(doc, ptype, user):
+		return True
+	return "Batch Evaluator" in roles and is_assigned_evaluator(doc, ptype, user)
+
+
+def is_course_or_batch_author(doc, ptype, user):
+	"""Scope comes from the stored row, as for an evaluator: the caller controls
+	every in-memory field and must not re-home the certificate into a course or
+	batch they author."""
+	if ptype == "create":
+		return authors_certificate(doc.course, doc.batch_name, user)
+
+	stored = frappe.db.get_value("LMS Certificate", doc.name, ["course", "batch_name"], as_dict=True)
+	if not stored or not authors_certificate(stored.course, stored.batch_name, user):
 		return False
-	# A learner reads their own certificate before it is published, whoever issued it.
-	return doc.member == user or bool(doc.published)
+	if (doc.course, doc.batch_name) == (stored.course, stored.batch_name):
+		return True
+	return authors_certificate(doc.course, doc.batch_name, user)
+
+
+def authors_certificate(course, batch_name, user):
+	"""A certificate belongs to the staff of its course and, when issued from a
+	batch, to that batch's staff too, but only for the batch's own courses.
+	Owning the course or batch alone certifies no one."""
+	if certifies("LMS Course", course, user=user):
+		return True
+	if course and not batch_offers_course(batch_name, course):
+		return False
+	return certifies("LMS Batch", batch_name, user=user)
+
+
+def batch_offers_course(batch_name, course):
+	return bool(
+		frappe.db.exists("Batch Course", {"parent": batch_name, "parenttype": "LMS Batch", "course": course})
+	)
 
 
 def is_assigned_evaluator(doc, ptype, user):
@@ -276,16 +361,15 @@ def is_assigned_evaluator(doc, ptype, user):
 
 
 def evaluates_certificate(course, batch_name, member, user):
-	"""A course certificate belongs to that course's evaluator in the batch. A batch
-	certificate (no course, issued from Generate Certificates) belongs to any evaluator
-	tagged on the batch, and only for a student enrolled in it."""
+	"""A course certificate belongs to the Graders of that course, or of the batch
+	that runs it. A batch certificate (no course, issued from Generate Certificates)
+	belongs to the batch's Graders, and only for a student enrolled in it."""
 	if course:
-		return get_evaluator(course, batch_name) == user
+		return is_grader(user, course, batch_name)
 	if not batch_name:
 		return False
-	tagged = {"parent": batch_name, "parenttype": "LMS Batch"}
 	return bool(
-		frappe.db.exists("Batch Course", {**tagged, "evaluator": user})
+		is_grader(user, None, batch_name)
 		and frappe.db.exists("LMS Batch Enrollment", {"batch": batch_name, "member": member})
 	)
 

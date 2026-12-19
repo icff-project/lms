@@ -16,6 +16,7 @@ required_apps = ["frappe/payments"]
 
 
 def get_lms_path():
+	"""Bench-wide: read once at import. Set lms_path in common_site_config.json."""
 	path = "lms"
 	if frappe.conf and frappe.conf.get("lms_path"):
 		path = frappe.conf.get("lms_path")
@@ -70,19 +71,38 @@ web_include_js = []
 # ------------
 
 # before_install = "lms.install.before_install"
-after_install = "lms.install.after_install"
+after_install = [
+	"lms.install.after_install",
+	"lms.lms.connector.ensure_gateway_client",
+]
 after_sync = "lms.install.after_sync"
 before_uninstall = "lms.install.before_uninstall"
-setup_wizard_complete = "lms.demo.demo_data.create_demo_data"
+# On Frappe Cloud, the owner's first login finishes the desk wizard from the region saved at
+# sign-up, so they land in Learning's own setup page instead.
+setup_wizard_auto_complete = True
+# Runs after every setup, including one finished at login on Frappe Cloud, without forcing
+# the desk wizard the way setup_wizard_complete would.
+setup_wizard_success = "lms.demo.demo_data.create_demo_data"
+
+# Who may invite through the framework's User Invitation, and the roles they can give.
+_invitable_roles = ["Moderator", "Course Creator", "Batch Evaluator", "LMS Student"]
+user_invitation = {
+	"allowed_roles": {"System Manager": _invitable_roles, "Moderator": _invitable_roles},
+}
 after_migrate = [
-	"lms.sqlite.build_index_in_background",
 	"lms.lms.doctype.lms_payment.lms_payment.add_unique_payment_id_constraint",
+	"lms.lms.ai.setup.ensure_learner_access",
+	# Agent prompts and tool lists live in code; a deploy must roll them out without an admin action.
+	"lms.lms.ai.setup.refresh_agents",
 	# Also on migrate, not only after_sync. Both seeders are create-if-absent, and
 	# running the sidebar one on fresh installs alone means a fourteenth built-in
 	# added to `standard_sidebar_items` later never reaches a site that has
 	# already run the v2_0 patch -- which is what its own docstring promises.
 	"lms.lms.sidebar.seed_sidebar_items",
 	"lms.lms.docperm_shadow.warn_about_shadowed_permlevels",
+	# Also on migrate: a site that already has Learning gets the client from an update, and a
+	# changed `mcp_gateway_url` is picked up. It returns early when the client is current.
+	"lms.lms.connector.ensure_gateway_client",
 ]
 
 # Desk Notifications
@@ -106,6 +126,7 @@ permission_query_conditions = {
 	"LMS Coupon": "lms.lms.permissions.coupon_query_conditions",
 	"LMS Certificate": "lms.lms.doctype.lms_certificate.lms_certificate.get_permission_query_conditions",
 	"LMS Live Class": "lms.lms.doctype.lms_live_class.lms_live_class.get_permission_query_conditions",
+	"LMS Live Class Participant": "lms.lms.doctype.lms_live_class_participant.lms_live_class_participant.get_permission_query_conditions",
 	"LMS Batch": "lms.lms.doctype.lms_batch.lms_batch.get_permission_query_conditions",
 	"LMS Program": "lms.lms.doctype.lms_program.lms_program.get_permission_query_conditions",
 	"Course Lesson": "lms.lms.doctype.course_lesson.course_lesson.get_permission_query_conditions",
@@ -129,6 +150,7 @@ has_permission = {
 	"LMS Lesson Note": "lms.lms.permissions.lesson_note_has_permission",
 	"LMS Coupon": "lms.lms.permissions.coupon_has_permission",
 	"LMS Live Class": "lms.lms.doctype.lms_live_class.lms_live_class.has_permission",
+	"LMS Live Class Participant": "lms.lms.doctype.lms_live_class_participant.lms_live_class_participant.has_permission",
 	"LMS Batch": "lms.lms.doctype.lms_batch.lms_batch.has_permission",
 	"LMS Program": "lms.lms.doctype.lms_program.lms_program.has_permission",
 	"LMS Certificate": "lms.lms.doctype.lms_certificate.lms_certificate.has_permission",
@@ -163,7 +185,9 @@ doc_events = {
 	"*": {
 		"on_change": [
 			"lms.lms.doctype.lms_badge.lms_badge.process_badges",
-		]
+			"lms.lms.flow.publish_flow_change",
+		],
+		"on_trash": "lms.lms.flow.publish_flow_change",
 	},
 	"Discussion Reply": {
 		"after_insert": "lms.lms.utils.handle_notifications",
@@ -206,10 +230,20 @@ doc_events = {
 	# Product events for Pulse: one per step a site takes (see lms.lms.telemetry).
 	"LMS Course": {"on_update": "lms.lms.telemetry.course_saved"},
 	"Course Chapter": {"after_insert": "lms.lms.telemetry.chapter_created"},
-	"Course Lesson": {"after_insert": "lms.lms.telemetry.lesson_created"},
+	# A course built with AI from another course reads each lesson edit, so Lumi never teaches a stale copy.
+	"Course Lesson": {
+		"after_insert": "lms.lms.telemetry.lesson_created",
+		"on_update": "lms.lms.ai.course_material.lesson_changed",
+		"on_trash": "lms.lms.ai.course_material.lesson_changed",
+	},
 	"LMS Batch": {"on_update": "lms.lms.telemetry.batch_saved"},
 	"LMS Live Class": {"after_insert": "lms.lms.telemetry.live_class_created"},
-	"LMS Enrollment": {"after_insert": "lms.lms.telemetry.enrolled_in_course"},
+	# An AI course's score and pass date follow the learner's progress and quiz results.
+	"LMS Enrollment": {
+		"after_insert": "lms.lms.telemetry.enrolled_in_course",
+		"on_update": "lms.lms.ai.course_learning.learner_activity",
+	},
+	"LMS Quiz Submission": {"after_insert": "lms.lms.ai.course_learning.learner_activity"},
 	"LMS Batch Enrollment": {"after_insert": "lms.lms.telemetry.enrolled_in_batch"},
 	"LMS Certificate": {"after_insert": "lms.lms.telemetry.certificate_issued"},
 	"LMS Settings": {"on_update": "lms.lms.telemetry.payment_gateway_saved"},
@@ -219,7 +253,6 @@ doc_events = {
 # ---------------
 scheduler_events = {
 	"all": [
-		"lms.sqlite.build_index_in_background",
 		"lms.lms.doctype.lms_live_class.lms_live_class.retry_pending_invites",
 	],
 	"hourly": [
@@ -227,6 +260,7 @@ scheduler_events = {
 		"lms.lms.doctype.lms_course.lms_course.update_course_statistics",
 		"lms.lms.doctype.lms_certificate_request.lms_certificate_request.mark_eval_as_completed",
 		"lms.lms.doctype.lms_live_class.lms_live_class.update_attendance",
+		"lms.lms.day1_email.send_day1_email",
 	],
 	"daily": [
 		"lms.job.doctype.job_opportunity.job_opportunity.update_job_openings",
@@ -235,10 +269,9 @@ scheduler_events = {
 		"lms.lms.doctype.lms_live_class.lms_live_class.send_live_class_reminder",
 		"lms.lms.doctype.lms_course.lms_course.send_notification_for_published_courses",
 		"lms.lms.doctype.course_lesson.course_lesson.rename_settled_untitled_lessons",
+		"lms.lms.doctype.course_evaluator.course_evaluator.clear_expired_time_off",
 	],
 }
-
-fixtures = ["Custom Field", "Function", "Industry", "LMS Category"]
 
 # Testing
 # -------
@@ -251,6 +284,9 @@ fixtures = ["Custom Field", "Function", "Industry", "LMS Category"]
 override_whitelisted_methods = {
 	# Finishes Google Calendar sign-in started from an evaluator's Slots tab.
 	"frappe.integrations.doctype.google_calendar.google_calendar.google_callback": "lms.lms.api.google_calendar_callback",
+	# The framework's setup password step saves through this, which also asks on Frappe Cloud v2
+	# and sites with email login links; drop it once the framework's own check does.
+	"frappe.core.doctype.user.user.set_first_password": "lms.lms.onboarding.set_first_password",
 }
 #
 # each overriding function accepts a `data` argument;
@@ -326,10 +362,6 @@ extend_bootinfo = [
 ## subclass of lms.plugins.PageExtension
 # lms_lesson_page_extension = None
 
-# lms_lesson_page_extensions = [
-# 	"lms.plugins.LiveCodeExtension"
-# ]
-
 has_website_permission = {
 	"LMS Certificate Evaluation": "lms.lms.doctype.lms_certificate_evaluation.lms_certificate_evaluation.has_website_permission",
 	"LMS Certificate": "lms.lms.doctype.lms_certificate.lms_certificate.has_website_permission",
@@ -337,11 +369,8 @@ has_website_permission = {
 
 ## Markdown Macros for Lessons
 lms_markdown_macro_renderers = {
-	"Exercise": "lms.plugins.exercise_renderer",
-	"Quiz": "lms.plugins.quiz_renderer",
 	"YouTubeVideo": "lms.plugins.youtube_video_renderer",
 	"Video": "lms.plugins.video_renderer",
-	"Assignment": "lms.plugins.assignment_renderer",
 	"Embed": "lms.plugins.embed_renderer",
 	"Audio": "lms.plugins.audio_renderer",
 	"PDF": "lms.plugins.pdf_renderer",

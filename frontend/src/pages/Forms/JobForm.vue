@@ -12,18 +12,21 @@
 					<HeaderButton
 						:label="__('Save')"
 						variant="solid"
+						:loading="isSaving"
 						@click="saveJob()"
 					/>
 				</ShortcutTooltip>
 			</template>
 		</PageHeader>
-		<div class="">
-			<div class="grid grid-cols-1 gap-5 px-5 lg:grid-cols-[70%,30%]">
+		<span class="sr-only" role="status">{{ loadingAnnouncement }}</span>
+		<SkeletonLoader v-if="isPending" variant="form" />
+		<div v-else class="">
+			<div class="grid grid-cols-1 gap-5 px-5 @4xl:grid-cols-[70%,30%]">
 				<div class="space-y-5 pt-5">
 					<h2 class="text-ink-gray-9 font-semibold">
 						{{ __('Job Details') }}
 					</h2>
-					<div class="grid grid-cols-1 gap-5 sm:grid-cols-3">
+					<div class="grid grid-cols-1 gap-5 @lg:grid-cols-3">
 						<FormControl
 							v-model="job.job_title"
 							:label="__('Title')"
@@ -34,6 +37,7 @@
 							:label="__('Type')"
 							type="select"
 							:options="jobTypes"
+							:placeholder="__('Select option')"
 							:required="true"
 						/>
 						<FormControl
@@ -41,6 +45,7 @@
 							:label="__('Work Mode')"
 							type="select"
 							:options="workModes"
+							:placeholder="__('Select option')"
 							:required="true"
 						/>
 					</div>
@@ -62,16 +67,17 @@
 					</div>
 				</div>
 				<div class="border-t lg:border-s lg:border-t-0 lg:h-[93vh]">
-					<div v-if="jobName != 'new'" class="p-5 space-y-5 border-b">
+					<div v-if="jobName != 'new'" class="py-5 lg:p-5 space-y-5 border-b">
 						<FormControl
 							v-model="job.status"
 							:label="__('Status')"
 							type="select"
 							:options="jobStatuses"
+							:placeholder="__('Select option')"
 							:required="true"
 						/>
 					</div>
-					<div class="p-5 space-y-5 border-b">
+					<div class="py-5 lg:p-5 space-y-5 border-b">
 						<h2 class="text-ink-gray-9 font-semibold">
 							{{ __('Location') }}
 						</h2>
@@ -87,7 +93,7 @@
 							:required="true"
 						/>
 					</div>
-					<div class="p-5 space-y-5">
+					<div class="py-5 lg:p-5 space-y-5">
 						<h2 class="text-ink-gray-9 font-semibold">
 							{{ __('Company Details') }}
 						</h2>
@@ -122,9 +128,9 @@
 <script setup>
 import {
 	Badge,
-	call,
 	FormControl,
 	createDocumentResource,
+	createResource,
 	usePageMeta,
 	toast,
 } from 'frappe-ui'
@@ -145,6 +151,8 @@ import {
 import RichTextEditor from '@/components/RichTextEditor.vue'
 import { InputLabel } from 'frappe-ui/experimental'
 import { submitResource } from '@/utils/resource'
+import { useLoadingAnnouncement } from '@/utils/a11y'
+import SkeletonLoader from '@/components/SkeletonLoader.vue'
 
 const user = inject('$user')
 const router = useRouter()
@@ -227,39 +235,58 @@ watch(
 	{ deep: true }
 )
 
+const isPending = computed(
+	() => jobDetails?.get.loading && !jobDetails.doc && !jobDetails.get.error
+)
+
+const loadingAnnouncement = useLoadingAnnouncement(
+	() => Boolean(jobDetails?.get.loading),
+	() => (jobDetails?.doc ? __('Job loaded') : '')
+)
+
+const newJob = createResource({ url: 'frappe.client.insert' })
+
+// jobDetails is undefined for a new job: createDocumentResource needs a name.
+const isSaving = computed(
+	() => newJob.loading || Boolean(jobDetails?.setValue.loading)
+)
+
 const saveJob = () => {
+	if (isSaving.value) return
 	validateJobFields()
-	if (jobDetails?.doc) {
-		editJobDetails()
-	} else {
-		createNewJob()
-	}
+	if (jobDetails?.doc) editJobDetails()
+	else createNewJob()
 }
 
 const createNewJob = () => {
-	call('frappe.client.insert', {
-		doc: {
-			doctype: 'Job Opportunity',
-			company_logo: job.company_logo,
-			...job,
+	return submitResource(
+		newJob,
+		{
+			doc: {
+				doctype: 'Job Opportunity',
+				company_logo: job.company_logo,
+				...job,
+			},
 		},
-	})
-		.then((data) => {
-			router.push({
-				name: 'JobDetail',
-				params: {
-					job: data.name,
-				},
-			})
-		})
-		.catch((err) => {
-			toast.error(err.messages?.[0] || err)
-			console.error(err)
-		})
+		{
+			onSuccess(data) {
+				router.push({
+					name: 'JobDetail',
+					params: {
+						job: data.name,
+					},
+				})
+			},
+			onError(err) {
+				toast.error(err.messages?.[0] || err)
+				console.error(err)
+			},
+		}
+	)
 }
 
 const editJobDetails = () => {
-	submitResource(
+	return submitResource(
 		jobDetails.setValue,
 		{
 			company_logo: job.company_logo,

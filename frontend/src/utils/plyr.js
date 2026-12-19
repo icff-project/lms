@@ -1,6 +1,8 @@
 import Plyr from 'plyr'
 import 'plyr/dist/plyr.css'
-import { useSettings } from '@/stores/settings'
+import { guardPlayerSkips } from '@/utils/videoSkipGuard'
+
+const PLAYER_READY_TIMEOUT = 8000
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -50,27 +52,22 @@ const setupPlyrForVideo = (video, players) => {
 		'fullscreen',
 	]
 
+	const embed = video.closest('.embed-tool')
 	const player = new Plyr(video, {
 		youtube: { noCookie: true },
 		controls: controls,
 		settings: ['speed'],
 		speed: { selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] },
-		listeners: {
-			seek: function customSeekBehavior(e) {
-				const current_time = player.currentTime
-				const newTime = getTargetTime(player, e)
-				if (
-					useSettings().settings.data?.prevent_skipping_videos &&
-					parseFloat(newTime) > current_time
-				) {
-					e.preventDefault()
-					player.currentTime = current_time
-					return false
-				}
-			},
-		},
 	})
 
+	const showPlayer = () => {
+		clearTimeout(fallback)
+		embed?.classList.remove('embed-tool--player-loading')
+	}
+	// Don't hide the player for good if `ready` never fires.
+	const fallback = setTimeout(showPlayer, PLAYER_READY_TIMEOUT)
+	player.on('ready', showPlayer)
+	guardPlayerSkips(player)
 	keepFocusInPlayer(player)
 	video.plyrInstance = player
 	players.push(player)
@@ -86,17 +83,6 @@ const keepFocusInPlayer = (player) => {
 		if (container.contains(document.activeElement)) return
 		container.focus({ preventScroll: true })
 	})
-}
-
-const getTargetTime = (plyr, input) => {
-	if (
-		typeof input === 'object' &&
-		(input.type === 'input' || input.type === 'change')
-	) {
-		return (input.target.value / input.target.max) * plyr.duration
-	} else {
-		return Number(input)
-	}
 }
 
 const extractYouTubeId = (url) => {

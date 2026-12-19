@@ -11,18 +11,19 @@ core (frappe/permissions.py), CRM (crm.permissions.*), and Raven (raven.permissi
 
 import frappe
 from frappe import _
+from frappe.permissions import get_role_permissions
 from frappe.query_builder import Bracket
 from pypika import Case
 from pypika import functions as fn
 from pypika.terms import LiteralValue
 
+from lms.lms.people import EDITOR, GRADER, LIVE_CLASS_CONDUCTOR, can_own, has_role, is_grader
 from lms.lms.utils import (
-	can_modify_batch,
-	can_modify_course,
 	get_membership,
 	guest_access_allowed,
 	has_moderator_role,
 	moderators_among,
+	views_as_author,
 )
 
 # File fields that hold instructor-only lesson media (never served to students).
@@ -44,21 +45,24 @@ COURSE_RECORD_MEMBER_FIELDS = {
 }
 
 
-def can_author_course(course: str, *, user: str | None = None) -> bool:
-	"""``can_modify_course`` for an explicit user: a site administrator, a Moderator, or a
-	Course Instructor row."""
-	if not isinstance(course, str) or not course:
-		return False
-	if is_site_administrator(user):
-		return True
+LEARNING_ADMIN_ROLES = ("System Manager", "Moderator")
 
-	original_user = frappe.session.user
-	try:
-		# can_modify_course reads session.user and takes no user argument.
-		frappe.session.user = user or original_user
-		return bool(can_modify_course(course))
-	finally:
-		frappe.session.user = original_user
+
+def is_learning_admin(user: str | None = None) -> bool:
+	"""Whether the user runs Learning: builds skills, reads readiness, changes AI setup."""
+	return bool(set(LEARNING_ADMIN_ROLES) & set(frappe.get_roles(user or frappe.session.user)))
+
+
+def require_learning_admin(user: str | None = None) -> None:
+	if not is_learning_admin(user):
+		frappe.throw(_("Only Learning admins can do this."), frappe.PermissionError)
+
+
+def can_author_course(course: str, *, user: str | None = None) -> bool:
+	"""Who edits a course: a site administrator, a Moderator, its owner or an Editor
+	(mirrored into Course Instructor)."""
+	user = user or frappe.session.user
+	return owns("LMS Course", course, user=user) or _is_course_editor(course, user)
 
 
 def can_access_course(course: str, *, user: str | None = None) -> bool:
@@ -90,6 +94,9 @@ def course_has_permission(doc, ptype="read", user=None) -> bool:
 	if ptype in COURSE_READ_PTYPES:
 		return can_access_course(doc.name, user=user)
 
+	if ptype == "delete":
+		return owns("LMS Course", doc.name, user=user)
+
 	if can_author_course(doc.name, user=user):
 		return True
 
@@ -102,7 +109,7 @@ def course_has_permission(doc, ptype="read", user=None) -> bool:
 def course_query_conditions(user=None) -> str:
 	"""List-read counterpart of :func:`course_has_permission`'s read branch, as SQL."""
 	condition = _course_read_condition(user)
-	return _render(condition) if condition else ""
+	return render_condition(condition) if condition else ""
 
 
 def _course_read_condition(user=None):
@@ -120,10 +127,15 @@ def _course_read_condition(user=None):
 		.where((instructor.instructor == member) & (instructor.parenttype == "LMS Course"))
 	)
 	enrolled = frappe.qb.from_(enrollment).select(enrollment.course).where(enrollment.member == member)
-	return Bracket((course.published == 1) | course.name.isin(taught) | course.name.isin(enrolled))
+	return Bracket(
+		(course.published == 1)
+		| (course.owner == member)
+		| course.name.isin(taught)
+		| course.name.isin(enrolled)
+	)
 
 
-def _render(condition) -> str:
+def render_condition(condition) -> str:
 	return condition.get_sql(with_namespace=True, quote_char="`" if frappe.db.db_type == "mariadb" else '"')
 
 
@@ -166,40 +178,115 @@ def chapter_query_conditions(user=None) -> str:
 	chapter = frappe.qb.DocType("Course Chapter")
 	course = frappe.qb.DocType("LMS Course")
 	readable = frappe.qb.from_(course).select(course.name).where(condition)
-	return _render(chapter.course.isin(readable))
+	return render_condition(chapter.course.isin(readable))
 
 
 def can_author_batch(batch: str | None, *, user: str | None = None) -> bool:
-	"""A site administrator, a Moderator, or a user the stored batch tags as an
-	instructor or as the evaluator of one of its courses."""
-	return can_instruct_batch(batch, user=user) or evaluates_batch(batch, user=user)
+	"""Batch staff: its owner or anyone in its People. Reaches staff views, not edits."""
+	return (
+		owns("LMS Batch", batch, user=user)
+		or certifies("LMS Batch", batch, user=user)
+		or conducts_live_classes(batch, user=user)
+	)
 
 
 def can_instruct_batch(batch: str | None, *, user: str | None = None) -> bool:
-	"""A site administrator, a Moderator, or a user the stored batch lists as an
-	instructor. Unlike can_author_batch, a Batch Course evaluator tag is not enough."""
+	"""Who edits the batch: its owner or an Editor (mirrored into Course Instructor)."""
+	user = user or frappe.session.user
+	return owns("LMS Batch", batch, user=user) or _batch_tags(batch, "Course Instructor", "instructor", user)
+
+
+def conducts_live_classes(batch: str | None, *, user: str | None = None) -> bool:
+	"""A Live class conductor of the stored batch."""
+	user = user or frappe.session.user
+	return _exists_batch(batch) and has_role("LMS Batch", batch, LIVE_CLASS_CONDUCTOR, user)
+
+
+def can_run_live_classes(batch: str | None, *, user: str | None = None) -> bool:
+	"""Who schedules and changes the batch's live classes: its editors and conductors."""
+	return can_instruct_batch(batch, user=user) or conducts_live_classes(batch, user=user)
+
+
+def certifies(doctype: str, name: str | None, *, user: str | None = None) -> bool:
+	"""Who issues the course's or batch's certificates: a Moderator, an Editor or a
+	Grader. Not its owner as such, nor a live class conductor."""
 	user = user or frappe.session.user
 	if is_site_administrator(user) or has_moderator_role(user):
 		return True
-	return _batch_tags(batch, "Course Instructor", "instructor", user)
+	if doctype == "LMS Course":
+		return _is_course_editor(name, user) or is_grader(user, name)
+	return _exists_batch(name) and (has_role(doctype, name, EDITOR, user) or is_grader(user, None, name))
 
 
-def evaluates_batch(batch: str | None, *, user: str | None = None) -> bool:
-	"""A user the stored batch tags as the evaluator of one of its courses."""
-	return _batch_tags(batch, "Batch Course", "evaluator", user or frappe.session.user)
+def owns(doctype: str, name: str | None, *, user: str | None = None) -> bool:
+	"""Its owner, a Moderator or a site administrator: who deletes a course or batch
+	and hands it to someone else."""
+	user = user or frappe.session.user
+	if is_site_administrator(user) or has_moderator_role(user):
+		return True
+	return is_record_owner(doctype, name, user=user)
+
+
+def is_record_owner(doctype: str, name: str | None, *, user: str | None = None) -> bool:
+	"""The document's owner, while they keep the site role owning needs."""
+	user = user or frappe.session.user
+	return (
+		isinstance(name, str)
+		and bool(name)
+		and frappe.db.get_value(doctype, name, "owner") == user
+		and can_own(doctype, user)
+	)
+
+
+def _exists_batch(batch) -> bool:
+	return isinstance(batch, str) and bool(batch) and bool(frappe.db.exists("LMS Batch", batch))
+
+
+def evaluator_role_reads_batch(batch: str | None, *, user: str | None = None) -> bool:
+	"""The Batch Evaluator role alone reaches a published batch's staff views; an
+	unpublished one needs a tag (:func:`can_author_batch`)."""
+	user = user or frappe.session.user
+	if "Batch Evaluator" not in frappe.get_roles(user):
+		return False
+	return bool(frappe.db.get_value("LMS Batch", batch, "published"))
+
+
+def can_read_all_live_class_attendance(user: str | None = None) -> bool:
+	"""Site administrators, Moderators and Batch Evaluators read every class's attendance."""
+	user = user or frappe.session.user
+	roles = frappe.get_roles(user)
+	return is_site_administrator(user) or "Moderator" in roles or "Batch Evaluator" in roles
+
+
+def _is_course_editor(course: str | None, user: str) -> bool:
+	"""An Editor of the course, mirrored into Course Instructor."""
+	return isinstance(course, str) and bool(
+		frappe.db.exists(
+			"Course Instructor", {"parent": course, "parenttype": "LMS Course", "instructor": user}
+		)
+	)
 
 
 def _batch_tags(batch: str | None, child_doctype: str, field: str, user: str) -> bool:
-	# A deleted batch leaves its Course Instructor / Batch Course rows behind.
-	if not isinstance(batch, str) or not batch or not frappe.db.exists("LMS Batch", batch):
+	# A deleted batch leaves its Course Instructor rows behind.
+	if not _exists_batch(batch):
 		return False
 	return bool(frappe.db.exists(child_doctype, {"parent": batch, "parenttype": "LMS Batch", field: user}))
 
 
 def authored_batch_condition(field, user: str):
-	"""qb condition: `field` names a batch `user` is a tagged instructor or evaluator of.
-	Two IN subqueries rather than a UNION, which MariaDB rejects inside IN."""
-	return field.isin(_taught("LMS Batch", user)) | field.isin(_evaluator_batches(user))
+	"""qb condition: `field` names a batch `user` owns or is in the People of.
+	IN subqueries rather than a UNION, which MariaDB rejects inside IN."""
+	batch = frappe.qb.DocType("LMS Batch")
+	owned = (
+		frappe.qb.from_(batch).select(batch.name).where(batch.owner == LiteralValue(frappe.db.escape(user)))
+	)
+	return (
+		field.isin(_taught("LMS Batch", user))
+		| field.isin(_role_parents("LMS Batch", GRADER, user))
+		| field.isin(_role_parents("LMS Batch", LIVE_CLASS_CONDUCTOR, user))
+		| field.isin(owned)
+	)
 
 
 # The LMS Batch / LMS Live Class field that names each kind of conferencing account.
@@ -226,7 +313,9 @@ def can_use_conferencing_account(
 		return False
 
 	field = CONFERENCING_ACCOUNT_FIELDS[doctype]
-	return frappe.db.get_value("LMS Batch", batch, field) == account and can_instruct_batch(batch, user=user)
+	return frappe.db.get_value("LMS Batch", batch, field) == account and can_run_live_classes(
+		batch, user=user
+	)
 
 
 def course_record_has_permission(doc, ptype="read", user=None) -> bool:
@@ -300,7 +389,7 @@ def course_record_query_conditions(user=None, doctype=None) -> str:
 		.where((instructor.instructor == member) & (instructor.parenttype == "LMS Course"))
 	)
 	condition = Bracket((getattr(record, member_field) == member) | record.course.isin(taught))
-	return _render(condition)
+	return render_condition(condition)
 
 
 def enrollment_has_permission(doc, ptype="read", user=None) -> bool:
@@ -327,7 +416,7 @@ def enrollment_query_conditions(user=None, doctype=None) -> str:
 	if not course_scope:
 		return ""
 	enrollment = frappe.qb.DocType("LMS Enrollment")
-	batch_scope = _render(Bracket(authored_batch_condition(enrollment.enrollment_from_batch, user)))
+	batch_scope = render_condition(Bracket(authored_batch_condition(enrollment.enrollment_from_batch, user)))
 	return f"({course_scope} or {batch_scope})"
 
 
@@ -348,7 +437,7 @@ def lesson_note_query_conditions(user=None, doctype=None) -> str:
 	if _course_read_condition(user) is None:
 		return ""
 	note = frappe.qb.DocType("LMS Lesson Note")
-	return _render(note.member == LiteralValue(frappe.db.escape(user)))
+	return render_condition(note.member == LiteralValue(frappe.db.escape(user)))
 
 
 def _unrestricted_coupon_access(user: str) -> bool:
@@ -454,7 +543,7 @@ def coupon_query_conditions(user=None) -> str:
 		.select(item.parent)
 	)
 	coupon = frappe.qb.DocType("LMS Coupon")
-	return _render(coupon.name.isin(authored_coupons))
+	return render_condition(coupon.name.isin(authored_coupons))
 
 
 def resolve_lesson_access(lesson: str, *, user: str | None = None) -> tuple[bool, bool]:
@@ -478,9 +567,9 @@ def resolve_lesson_access(lesson: str, *, user: str | None = None) -> tuple[bool
 	original_user = frappe.session.user
 	user = user or original_user
 	try:
-		# can_modify_course / get_membership / guest_access_allowed read session.user.
+		# views_as_author / get_membership / guest_access_allowed read session.user.
 		frappe.session.user = user
-		if can_modify_course(lesson_row.course):
+		if views_as_author(lesson_row.course):
 			return True, True
 		if get_membership(lesson_row.course, user):
 			return False, True
@@ -502,7 +591,7 @@ def resolve_lesson_access(lesson: str, *, user: str | None = None) -> tuple[bool
 def can_access_lesson(lesson: str, *, instructor_only: bool = False, user: str | None = None) -> bool:
 	"""Single source of truth for who may read a lesson's resources.
 
-	- instructors / moderators (can_modify_course) → all media (incl. instructor files)
+	- instructors / moderators (can_author_course) → all media (incl. instructor files)
 	- instructor_only=True → only the above; enrolled students denied
 	- else (student media): enrolled member OR (published course AND include_in_preview
 	  AND guest access allowed)
@@ -514,7 +603,7 @@ def can_access_lesson(lesson: str, *, instructor_only: bool = False, user: str |
 def courses_authored_by(user: str, courses) -> set[str]:
 	"""The subset of `courses` that `user` may author (a moderator authors every one).
 
-	can_modify_course only answers for frappe.session.user; this judges a third party --
+	can_author_course judges one course; this judges a third party --
 	a file's owner -- from the tables, for a whole set in one query."""
 	courses = {course for course in courses or [] if course}
 	if not courses or not user:
@@ -598,15 +687,15 @@ def enforces_lesson_completion(course: str) -> bool:
 	"""Whether the sequential lesson gate applies to the current user on this course.
 
 	Course authors and moderators are exempt (they have no enrollment, so gating would
-	park them on the first lesson), and so is anyone who is not enrolled — sequencing
-	is meaningless without progress, and their access is already decided by
-	include_in_preview.
+	park them on the first lesson), unless in student view, and so is anyone who is not
+	enrolled — sequencing is meaningless without progress, and their access is already
+	decided by include_in_preview.
 	"""
 	if not isinstance(course, str) or not course:
 		return False
 	if not frappe.db.get_value("LMS Course", course, "enforce_lesson_completion"):
 		return False
-	if can_modify_course(course):
+	if views_as_author(course):
 		return False
 	return bool(get_membership(course))
 
@@ -746,6 +835,7 @@ def stored_authors(doctype: str, name: str) -> list[str]:
 		"LMS Content Author",
 		filters={"parent": name, "parenttype": doctype, "parentfield": "authors"},
 		pluck="author",
+		order_by="idx asc",
 	)
 	return [author for author in rows if author]
 
@@ -934,7 +1024,7 @@ def _assessment_answer(doctype: str, name: str, user: str | None, *, include_mem
 	original_user = frappe.session.user
 	user = user or original_user
 	try:
-		# The can_modify_* / get_membership helpers read session.user.
+		# The helpers below read session.user.
 		frappe.session.user = user
 		if is_site_administrator(user) or has_moderator_role(user) or is_content_author(doctype, name, user):
 			return True
@@ -958,6 +1048,13 @@ def _reaches_through_a_course(doctype: str, name: str, user: str, *, include_mem
 		return True
 	if not include_members:
 		return False
+	batch_course = frappe.qb.DocType("Batch Course")
+	if placements and _evaluated_courses(user).where(batch_course.course.isin(set(placements))).run():
+		return True
+	# A course's Grader grades its students' submissions, so opens the assessments
+	# its student-visible lessons place, as the screens need.
+	if placements and _graded_courses(user, set(placements)):
+		return True
 
 	enrolled = _enrolled_in(set(placements), user)
 	return any(
@@ -977,6 +1074,22 @@ def _enrolled_in(courses: set, user: str) -> set:
 			"LMS Enrollment",
 			filters={"member": user, "course": ("in", list(courses))},
 			pluck="course",
+		)
+	)
+
+
+def _evaluated_courses(user: str):
+	"""Courses of an existing batch `user` is a Grader of, as a subquery."""
+	batch_course = frappe.qb.DocType("Batch Course")
+	batch = frappe.qb.DocType("LMS Batch")
+	return (
+		frappe.qb.from_(batch_course)
+		.join(batch)
+		.on(batch.name == batch_course.parent)
+		.select(batch_course.course)
+		.where(
+			batch_course.parent.isin(_role_parents("LMS Batch", GRADER, user))
+			& (batch_course.parenttype == "LMS Batch")
 		)
 	)
 
@@ -1001,11 +1114,7 @@ def _reaches_through_a_batch(doctype: str, name: str, user: str, *, include_memb
 	instructor = frappe.qb.DocType("Course Instructor")
 	if _taught("LMS Batch", user).where(instructor.parent.isin(batches)).run(pluck=True):
 		return True
-	if frappe.get_all(
-		"Batch Course",
-		filters={"evaluator": user, "parenttype": "LMS Batch", "parent": ("in", batches)},
-		limit=1,
-	):
+	if set(batches) & set(_role_parents("LMS Batch", GRADER, user).run(pluck=True)):
 		return True
 	if not include_members:
 		return False
@@ -1123,7 +1232,7 @@ def _assessment_query_conditions(doctype: str, user: str | None = None) -> str:
 		return ""
 	assessment = frappe.qb.DocType(doctype)
 	condition = _assessment_reach_condition(doctype, assessment, user, include_members=True)
-	return _render(condition)
+	return render_condition(condition)
 
 
 def administrable_assessment_names(doctype: str, user: str | None = None) -> str:
@@ -1185,18 +1294,27 @@ def _assessment_submission_query_conditions(doctype: str, user: str | None = Non
 	)
 	for reviewable in _reviewable_submissions(doctype, assessment_doctype, field, user):
 		condition = condition | submission.name.isin(reviewable)
-	return _render(Bracket(condition))
+	return render_condition(Bracket(condition))
 
 
 def _reviewable_submissions(doctype: str, assessment_doctype: str, field: str, user: str) -> list:
 	"""One subquery of submission names per way a placement reaches the submitting
-	member: through a course `user` teaches, or a batch `user` instructs or evaluates."""
+	member: through a course `user` teaches or evaluates, or a batch `user` instructs
+	or evaluates."""
 	queries = [_through_a_lesson_placement(doctype, assessment_doctype, field, user)]
 	if assessment_doctype == "LMS Quiz":
 		queries.append(_through_a_quiz_id_placement(doctype, user))
 	if assessment_doctype in LEGACY_STAMP_DOCTYPES:
 		queries.append(_through_a_legacy_stamp(doctype, assessment_doctype, field, user))
 	queries.append(_through_a_batch(doctype, assessment_doctype, field, user))
+	for evaluated in (_evaluated_batch_course_submissions, _evaluated_course_submissions):
+		queries.append(
+			_through_a_lesson_placement(
+				doctype, assessment_doctype, field, user, staff=evaluated, student_visible_only=True
+			)
+		)
+		if assessment_doctype == "LMS Quiz":
+			queries.append(_through_a_quiz_id_placement(doctype, user, staff=evaluated))
 	return queries
 
 
@@ -1213,15 +1331,64 @@ def _taught_course_submissions(doctype: str, user: str):
 		.select(reviewed.name)
 		.where(enrollment.course.isin(_taught("LMS Course", user)))
 	)
-	return query, reviewed, enrollment
+	return query, reviewed, enrollment.course
 
 
-def _through_a_lesson_placement(doctype: str, assessment_doctype: str, field: str, user: str):
-	query, reviewed, enrollment = _taught_course_submissions(doctype, user)
+def _evaluated_batch_course_submissions(doctype: str, user: str):
+	"""The submissions whose member is enrolled in a batch `user` is a Grader of,
+	with each of its Batch Course rows' course for the placement joins."""
+	reviewed = frappe.qb.DocType(doctype).as_("reviewed")
+	enrollment = frappe.qb.DocType("LMS Batch Enrollment")
+	batch_course = frappe.qb.DocType("Batch Course")
+	batch = frappe.qb.DocType("LMS Batch")
+	query = (
+		frappe.qb.from_(reviewed)
+		.join(enrollment)
+		.on(enrollment.member == reviewed.member)
+		.join(batch_course)
+		.on(
+			(batch_course.parent == enrollment.batch)
+			& (batch_course.parenttype == "LMS Batch")
+			& batch_course.parent.isin(_role_parents("LMS Batch", GRADER, user))
+		)
+		.join(batch)
+		.on(batch.name == batch_course.parent)
+		.select(reviewed.name)
+	)
+	return query, reviewed, batch_course.course
+
+
+def _evaluated_course_submissions(doctype: str, user: str):
+	"""The submissions whose member is enrolled in a course `user` is a Grader of,
+	with the enrolment's course for the placement joins."""
+	reviewed = frappe.qb.DocType(doctype).as_("reviewed")
+	enrollment = frappe.qb.DocType("LMS Enrollment")
+	course = frappe.qb.DocType("LMS Course")
+	query = (
+		frappe.qb.from_(reviewed)
+		.join(enrollment)
+		.on(enrollment.member == reviewed.member)
+		.join(course)
+		.on((course.name == enrollment.course) & course.name.isin(_role_parents("LMS Course", GRADER, user)))
+		.select(reviewed.name)
+	)
+	return query, reviewed, enrollment.course
+
+
+def _through_a_lesson_placement(
+	doctype: str,
+	assessment_doctype: str,
+	field: str,
+	user: str,
+	*,
+	staff=_taught_course_submissions,
+	student_visible_only: bool = False,
+):
+	query, reviewed, course = staff(doctype, user)
 	la = frappe.qb.DocType("LMS Lesson Assessment")
 	cl = frappe.qb.DocType("Course Lesson")
 	cc = frappe.qb.DocType("Course Chapter")
-	return (
+	query = (
 		query.join(la)
 		.on(
 			(la.assessment_name == getattr(reviewed, field))
@@ -1231,30 +1398,31 @@ def _through_a_lesson_placement(doctype: str, assessment_doctype: str, field: st
 		.join(cl)
 		.on(cl.name == la.parent)
 		.join(cc)
-		.on((cc.name == cl.chapter) & (cc.course == enrollment.course))
+		.on((cc.name == cl.chapter) & (cc.course == course))
 	)
+	return query.where(la.instructor_only == 0) if student_visible_only else query
 
 
-def _through_a_quiz_id_placement(doctype: str, user: str):
-	query, reviewed, enrollment = _taught_course_submissions(doctype, user)
+def _through_a_quiz_id_placement(doctype: str, user: str, *, staff=_taught_course_submissions):
+	query, reviewed, course = staff(doctype, user)
 	cl = frappe.qb.DocType("Course Lesson")
 	cc = frappe.qb.DocType("Course Chapter")
 	return (
 		query.join(cl)
 		.on(cl.quiz_id == reviewed.quiz)
 		.join(cc)
-		.on((cc.name == cl.chapter) & (cc.course == enrollment.course))
+		.on((cc.name == cl.chapter) & (cc.course == course))
 	)
 
 
 def _through_a_legacy_stamp(doctype: str, assessment_doctype: str, field: str, user: str):
 	"""Mirrors :func:`_add_legacy_stamp_course`: the stamped lesson's course wins
 	whenever it resolves, the stamped course is the fallback."""
-	query, reviewed, enrollment = _taught_course_submissions(doctype, user)
+	query, reviewed, course = _taught_course_submissions(doctype, user)
 	assessment = frappe.qb.DocType(assessment_doctype)
 	query = query.join(assessment).on(assessment.name == getattr(reviewed, field))
 	if assessment_doctype != "LMS Quiz":
-		return query.where(assessment.course == enrollment.course)
+		return query.where(assessment.course == course)
 	cl = frappe.qb.DocType("Course Lesson")
 	cc = frappe.qb.DocType("Course Chapter")
 	return (
@@ -1262,7 +1430,7 @@ def _through_a_legacy_stamp(doctype: str, assessment_doctype: str, field: str, u
 		.on(cl.name == assessment.lesson)
 		.left_join(cc)
 		.on(cc.name == cl.chapter)
-		.where(fn.Coalesce(cc.course, assessment.course) == enrollment.course)
+		.where(fn.Coalesce(cc.course, assessment.course) == course)
 	)
 
 
@@ -1286,7 +1454,7 @@ def _through_a_batch(doctype: str, assessment_doctype: str, field: str, user: st
 		.select(reviewed.name)
 		.where(
 			enrollment.batch.isin(_taught("LMS Batch", user))
-			| enrollment.batch.isin(_evaluator_batches(user))
+			| enrollment.batch.isin(_role_parents("LMS Batch", GRADER, user))
 		)
 	)
 
@@ -1327,6 +1495,52 @@ def assessment_submission_has_permission(doc, ptype: str | None = None, user: st
 	)
 
 
+def can_view_member_activity(member: str | None, *, user: str | None = None) -> bool:
+	"""Whether `user` may read `member`'s learning activity: the member themselves,
+	a site administrator or Moderator, or staff of a course or batch the member is
+	enrolled in. The same reach the list API gives them over the member's records."""
+	if not member:
+		return False
+	user = user or frappe.session.user
+	if user == member or _is_unrestricted(user):
+		return True
+	return _member_in_a_taught_course(member, user) or _member_in_a_staffed_batch(member, user)
+
+
+def _member_in_a_taught_course(member: str, user: str) -> bool:
+	"""One query: the courses `user` teaches stay a subquery."""
+	enrollment = frappe.qb.DocType("LMS Enrollment")
+	return bool(
+		frappe.qb.from_(enrollment)
+		.select(enrollment.name)
+		.where(
+			(enrollment.member == LiteralValue(frappe.db.escape(member)))
+			& enrollment.course.isin(_taught("LMS Course", user))
+		)
+		.limit(1)
+		.run()
+	)
+
+
+def _member_in_a_staffed_batch(member: str, user: str, batches: list | None = None) -> bool:
+	"""Whether `member` is enrolled in a batch `user` instructs or grades, among
+	`batches` when given. One query: the staffed batches are subqueries."""
+	if batches is not None and not batches:
+		return False
+	enrollment = frappe.qb.DocType("LMS Batch Enrollment")
+	staffed = enrollment.batch.isin(_taught("LMS Batch", user)) | enrollment.batch.isin(
+		_role_parents("LMS Batch", GRADER, user)
+	)
+	query = (
+		frappe.qb.from_(enrollment)
+		.select(enrollment.name)
+		.where((enrollment.member == LiteralValue(frappe.db.escape(member))) & staffed)
+	)
+	if batches is not None:
+		query = query.where(enrollment.batch.isin(batches))
+	return bool(query.limit(1).run())
+
+
 def can_review_submission(doctype: str, name: str, member: str, *, user: str | None = None) -> bool:
 	"""Whether `user` may read and grade `member`'s work on this assessment: its
 	authors, or staff of a course or batch that places it and that `member` is
@@ -1336,7 +1550,12 @@ def can_review_submission(doctype: str, name: str, member: str, *, user: str | N
 	user = user or frappe.session.user
 	if _is_unrestricted(user) or is_content_author(doctype, name, user):
 		return True
-	return _course_staff_reach(doctype, name, member, user) or _batch_staff_reach(doctype, name, member, user)
+	return (
+		_course_staff_reach(doctype, name, member, user)
+		or _batch_staff_reach(doctype, name, member, user)
+		or _batch_course_evaluator_reach(doctype, name, member, user)
+		or _course_evaluator_reach(doctype, name, member, user)
+	)
 
 
 def _course_staff_reach(doctype: str, name: str, member: str, user: str) -> bool:
@@ -1349,21 +1568,43 @@ def _course_staff_reach(doctype: str, name: str, member: str, user: str) -> bool
 
 
 def _batch_staff_reach(doctype: str, name: str, member: str, user: str) -> bool:
-	batches = _running_batches(doctype, name)
-	if not batches:
+	return _member_in_a_staffed_batch(member, user, _running_batches(doctype, name))
+
+
+def _batch_course_evaluator_reach(doctype: str, name: str, member: str, user: str) -> bool:
+	"""`user` grades a batch `member` is enrolled in that runs a course whose
+	student-visible lesson places this assessment."""
+	courses = set(_course_placements(doctype, name))
+	if not courses:
 		return False
-	instructor = frappe.qb.DocType("Course Instructor")
-	staffed = set(_taught("LMS Batch", user).where(instructor.parent.isin(batches)).run(pluck=True))
-	staffed |= set(
-		frappe.get_all(
-			"Batch Course",
-			filters={"evaluator": user, "parenttype": "LMS Batch", "parent": ("in", batches)},
-			pluck="parent",
+	batch_course = frappe.qb.DocType("Batch Course")
+	enrollment = frappe.qb.DocType("LMS Batch Enrollment")
+	return bool(
+		_evaluated_courses(user)
+		.join(enrollment)
+		.on(enrollment.batch == batch_course.parent)
+		.where(
+			batch_course.course.isin(courses) & (enrollment.member == LiteralValue(frappe.db.escape(member)))
 		)
+		.limit(1)
+		.run()
 	)
-	if not staffed:
+
+
+def _course_evaluator_reach(doctype: str, name: str, member: str, user: str) -> bool:
+	"""`user` grades a course `member` is enrolled in whose student-visible lesson
+	places this assessment."""
+	courses = set(_course_placements(doctype, name))
+	if not courses:
 		return False
-	return bool(frappe.db.exists("LMS Batch Enrollment", {"batch": ("in", list(staffed)), "member": member}))
+	return bool(_enrolled_in(_graded_courses(user, courses), member))
+
+
+def _graded_courses(user: str, courses: set) -> set:
+	"""Which of `courses` `user` is a Grader of."""
+	if not courses:
+		return set()
+	return set(courses) & set(_role_parents("LMS Course", GRADER, user).run(pluck=True))
 
 
 def _assessment_reach_condition(doctype: str, assessment, user: str, *, include_members: bool) -> Bracket:
@@ -1424,6 +1665,11 @@ def _course_conditions(doctype: str, assessment, user: str, *, include_members: 
 		)
 		if doctype == "LMS Quiz":
 			conditions.append(_placed_by_quiz_id(assessment, _enrolled_courses(user)))
+		conditions.append(
+			_placed_in_a_lesson(doctype, assessment, _evaluated_courses(user), student_visible_only=True)
+		)
+		if doctype == "LMS Quiz":
+			conditions.append(_placed_by_quiz_id(assessment, _evaluated_courses(user)))
 	return conditions
 
 
@@ -1508,7 +1754,9 @@ def _batch_condition(doctype: str, assessment, user: str, *, include_members: bo
 	nothing here either."""
 	la = frappe.qb.DocType("LMS Assessment")
 	batch = frappe.qb.DocType("LMS Batch")
-	reach = la.parent.isin(_taught("LMS Batch", user)) | la.parent.isin(_evaluator_batches(user))
+	reach = la.parent.isin(_taught("LMS Batch", user)) | la.parent.isin(
+		_role_parents("LMS Batch", GRADER, user)
+	)
 	if include_members:
 		enrollment = frappe.qb.DocType("LMS Batch Enrollment")
 		member_batches = (
@@ -1528,14 +1776,37 @@ def _batch_condition(doctype: str, assessment, user: str, *, include_members: bo
 	return assessment.name.isin(subquery)
 
 
-def _evaluator_batches(user: str):
-	"""Batches whose Batch Course tags `user` as evaluator, as a subquery."""
-	batch_course = frappe.qb.DocType("Batch Course")
+def _role_parents(doctype: str, role: str, user: str):
+	"""Courses or batches whose People give `user` the `role`, as a subquery."""
+	assignment = frappe.qb.DocType("LMS Role Assignment")
 	return (
-		frappe.qb.from_(batch_course)
-		.select(batch_course.parent)
+		frappe.qb.from_(assignment)
+		.select(assignment.parent)
 		.where(
-			(batch_course.evaluator == LiteralValue(frappe.db.escape(user)))
-			& (batch_course.parenttype == "LMS Batch")
+			(assignment.member == LiteralValue(frappe.db.escape(user)))
+			& (assignment.parenttype == doctype)
+			& (assignment.parentfield == "people")
+			& (assignment.role == role)
 		)
+	)
+
+
+def validate_filed_for_self(doc, fieldname: str):
+	"""Default `fieldname` to the session user. Naming another user needs role-level
+	write on the doctype, which an owner-scoped DocPerm does not give."""
+	if not doc.get(fieldname):
+		doc.set(fieldname, frappe.session.user)
+
+	if doc.get(fieldname) == frappe.session.user:
+		return
+
+	if get_role_permissions(doc.doctype).get("write"):
+		return
+
+	frappe.throw(
+		_("You can only submit a {0} for yourself, not for {1}.").format(
+			_(doc.doctype), frappe.bold(doc.get(fieldname))
+		),
+		frappe.PermissionError,
+		title=_("Cannot submit for another user"),
 	)

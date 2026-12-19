@@ -8,18 +8,19 @@ import requests
 from frappe import _
 from frappe.model.document import Document
 from frappe.query_builder import Bracket
-from frappe.utils import cint, format_date, format_time, get_datetime, nowdate
+from frappe.utils import cint, format_date, format_time, get_datetime, now_datetime, nowdate
 from pypika.terms import LiteralValue
 
-from lms.lms.doctype.lms_batch.lms_batch import authenticate
+from lms.lms.doctype.lms_batch.lms_batch import ZOOM_REQUEST_TIMEOUT_SECONDS, authenticate
 from lms.lms.permissions import (
 	CONFERENCING_ACCOUNT_FIELDS,
 	authored_batch_condition,
 	can_author_batch,
-	can_instruct_batch,
+	can_run_live_classes,
 	can_use_conferencing_account,
 	is_site_administrator,
 )
+from lms.lms.student_view import batch_learners
 
 
 class GoogleCalendarMissingError(frappe.ValidationError):
@@ -45,6 +46,9 @@ class LMSLiveClass(Document):
 		self.create_calendar_event()
 
 	def on_update(self):
+		if self.has_value_changed("date"):
+			self.send_same_day_reminders()
+
 		if not self.event:
 			return
 
@@ -65,6 +69,16 @@ class LMSLiveClass(Document):
 		if self.event:
 			# nosemgrep: lms-unjustified-ignore-permissions - the private event's owner alone may delete it; deleting the class was already authorised
 			frappe.delete_doc("Event", self.event, force=True, ignore_permissions=True)
+
+	def send_same_day_reminders(self):
+		"""The daily reminder runs once, just after midnight. A class scheduled or moved to
+		today after that run would never be announced, so remind its learners now. Before
+		the run, the daily job covers it, so nobody is reminded twice."""
+		if str(self.date) != nowdate() or not self.time or not daily_reminder_ran_today():
+			return
+		if get_datetime(f"{self.date} {self.time}") <= now_datetime():
+			return
+		send_reminders_for_class(self)
 
 	def get_hosts(self):
 		"""Whoever scheduled the class, its host, and the batch's instructors."""
@@ -352,7 +366,7 @@ def invite_missing_learners(live_class: str) -> bool:
 		return True
 
 	invited = {guest.email for guest in event.event_participants}
-	learners = frappe.get_all("LMS Batch Enrollment", {"batch": batch}, pluck="member")
+	learners = frappe.get_all("LMS Batch Enrollment", filters=batch_learners(batch), pluck="member")
 	missing = [learner for learner in learners if learner not in invited]
 	if not missing:
 		return True
@@ -461,13 +475,26 @@ def send_live_class_reminder():
 	)
 
 	for live_class in classes:
-		students = frappe.get_all(
-			"LMS Batch Enrollment",
-			{"batch": live_class.batch_name},
-			["member", "member_name"],
-		)
-		for student in students:
-			send_mail(live_class, student)
+		send_reminders_for_class(live_class)
+
+
+def send_reminders_for_class(live_class):
+	students = frappe.get_all(
+		"LMS Batch Enrollment",
+		filters=batch_learners(live_class.batch_name),
+		fields=["member", "member_name"],
+	)
+	for student in students:
+		send_mail(live_class, student)
+
+
+def daily_reminder_ran_today() -> bool:
+	last_run = frappe.db.get_value(
+		"Scheduled Job Type",
+		{"method": "lms.lms.doctype.lms_live_class.lms_live_class.send_live_class_reminder"},
+		"last_execution",
+	)
+	return bool(last_run) and str(get_datetime(last_run).date()) == nowdate()
 
 
 def send_mail(live_class, student):
@@ -516,7 +543,9 @@ def get_attendance(live_class):
 
 	encoded_uuid = requests.utils.quote(live_class.uuid, safe="")
 	response = requests.get(
-		f"https://api.zoom.us/v2/past_meetings/{encoded_uuid}/participants", headers=headers
+		f"https://api.zoom.us/v2/past_meetings/{encoded_uuid}/participants",
+		headers=headers,
+		timeout=ZOOM_REQUEST_TIMEOUT_SECONDS,
 	)
 
 	if response.status_code != 200:
@@ -558,13 +587,13 @@ def has_permission(doc, ptype="read", user=None):
 		return True
 
 	if ptype not in ("read", "select", "print"):
-		# Only the batch's instructors schedule and change its classes; a tagged
-		# evaluator keeps read access below.
-		if not can_instruct_batch(doc.batch_name, user=user):
+		# Only the batch's editors and conductors schedule and change its classes; a
+		# grader keeps read access below.
+		if not can_run_live_classes(doc.batch_name, user=user):
 			return False
 		# Authorise the stored batch too, or a submitted batch_name moves the class.
 		stored = None if doc.is_new() else frappe.db.get_value("LMS Live Class", doc.name, "batch_name")
-		return not stored or can_instruct_batch(stored, user=user)
+		return not stored or can_run_live_classes(stored, user=user)
 
 	# "Batch Evaluator" keeps its existing blanket read; any other tagged
 	# instructor/evaluator (e.g. Course Creator) is scoped to their own batch.

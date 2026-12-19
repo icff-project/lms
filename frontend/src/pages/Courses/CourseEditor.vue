@@ -1,24 +1,44 @@
 <template>
-	<div class="grid grid-cols-1 md:grid-cols-[70%,30%] flex-1 min-h-0">
-		<div class="flex flex-col overflow-hidden">
+	<div class="flex flex-1 min-h-0">
+		<div class="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+			<Transition
+				enter-active-class="transition-opacity duration-200 delay-200"
+				enter-from-class="opacity-0"
+				leave-active-class="transition-opacity duration-100"
+				leave-to-class="opacity-0"
+			>
+				<Button
+					v-if="panelAvailable && !chaptersOpen"
+					variant="subtle"
+					class="absolute end-5 top-4 z-10"
+					data-testid="show-chapters"
+					@click="openChaptersPanel()"
+				>
+					<template #prefix>
+						<span class="lucide-panel-right-open size-4" />
+					</template>
+					{{ __('Chapters') }}
+				</Button>
+			</Transition>
 			<div class="overflow-y-auto h-full">
 				<SkeletonLoader
 					v-if="outline.loading && !outline.data"
 					variant="editor-content"
 				/>
-				<div
-					v-else-if="!selected"
-					class="flex flex-col items-center justify-center h-full text-ink-gray-6"
-				>
-					<span class="lucide-book-open size-8" />
-					<div>
-						{{ __('Select a lesson on the right to start editing.') }}
-					</div>
-				</div>
+				<CourseEditorEmptyState
+					v-else-if="!selected && outline.data"
+					:courseName="props.course.data.name"
+					:chapters="outline.data"
+					:isMobile="isMobile"
+					@create-chapter="openChapterForm"
+					@add-lesson="onAddLesson"
+				/>
+				<!-- Nothing while the outline is missing after a failed fetch: a
+				     lesson can't be resolved, and the empty state would lie. -->
 				<LessonForm
-					v-else
+					v-else-if="selected"
 					ref="lessonFormRef"
-					:key="`edit-${selected.formKey}`"
+					:key="`edit-${selected.formKey}-${lessonRevision}`"
 					:courseName="props.course.data.name"
 					:chapterNumber="selected.chapterNumber"
 					:lessonNumber="selected.lessonNumber"
@@ -29,45 +49,59 @@
 			</div>
 		</div>
 
-		<aside v-if="!isMobile" class="border-s overflow-y-auto">
-			<SkeletonLoader
-				v-if="outline.loading && !outline.data"
-				variant="editor-sidebar"
-			/>
-			<CourseOutline
-				v-else-if="props.course?.data"
-				ref="courseOutlineRef"
-				:courseName="props.course.data.name"
-				:title="__('Chapters')"
-				:allowEdit="true"
-				:hideHeader="true"
-				:inlineSelect="true"
-				:selectedLessonNumber="selected?.number"
-				@select-lesson="onSelectLesson"
-				@lesson-deleted="onLessonDeleted"
-				@chapter-deleted="onChapterDeleted"
-				@add-lesson="onAddLesson"
-			/>
+		<!-- Slides like the app sidebar: its width animates, the content keeps
+		     its own width so it doesn't reflow while the panel moves. -->
+		<aside
+			v-if="panelAvailable"
+			class="hidden min-h-0 shrink-0 overflow-hidden transition-[width] duration-200 ease-flow @2xl:flex"
+			:class="chaptersOpen ? 'w-[30%] border-s' : 'w-0'"
+			:inert="!chaptersOpen || undefined"
+			data-testid="chapters-panel"
+		>
+			<div class="flex min-h-0 w-full min-w-72 flex-col">
+				<CourseChaptersHeader
+					collapsible
+					class="shrink-0 px-5 pt-4"
+					:count="outline.data?.length"
+					@add-chapter="openAddChapter"
+					@upload-scorm="openScormUpload"
+					@hide="foldChaptersPanel"
+				/>
+				<div class="min-h-0 flex-1 overflow-y-auto">
+					<ListSkeleton
+						v-if="outline.loading && !outline.data"
+						icon
+						:rows="8"
+						class="p-3"
+					/>
+					<CourseOutline
+						v-else-if="props.course?.data"
+						:courseName="props.course.data.name"
+						:allowEdit="true"
+						:inlineSelect="true"
+						:selectedLessonNumber="selected?.number"
+						@select-lesson="onSelectLesson"
+						@lesson-deleted="onLessonDeleted"
+						@chapter-deleted="onChapterDeleted"
+						@add-lesson="onAddLesson"
+					/>
+				</div>
+			</div>
 		</aside>
 
-		<BottomSheet v-if="isMobile" v-model="showChapters">
+		<BottomSheet v-if="isCompact" v-model="showChapters">
 			<template #header>
-				<div class="text-p-lg-semibold text-ink-gray-9">
-					{{ __('Chapters') }}
-				</div>
-				<Button :label="__('Add chapter')" @click="openAddChapter">
-					<template #icon>
-						<span class="lucide-plus size-4" />
-					</template>
-				</Button>
+				<CourseChaptersHeader
+					class="flex-1"
+					:count="outline.data?.length"
+					@add-chapter="openAddChapter"
+					@upload-scorm="openScormUpload"
+				/>
 			</template>
 			<CourseOutline
 				v-if="props.course?.data"
-				ref="courseOutlineRef"
 				:courseName="props.course.data.name"
-				:title="__('Chapters')"
 				:allowEdit="true"
-				:hideHeader="true"
 				:inlineSelect="true"
 				:selectedLessonNumber="selected?.number"
 				@select-lesson="onSelectLesson"
@@ -76,6 +110,13 @@
 				@add-lesson="onAddLesson"
 			/>
 		</BottomSheet>
+
+		<ScormUploadDialog
+			v-if="props.course?.data"
+			v-model:open="showScormUpload"
+			:courseName="props.course.data.name"
+			@added="outline.reload()"
+		/>
 
 		<VideoStatistics
 			v-model="showStats"
@@ -92,8 +133,20 @@ import { Button, createResource } from 'frappe-ui'
 import { useSidebar } from '@/stores/sidebar'
 import { useScreenSize } from '@/utils/composables'
 import CourseOutline from '@/components/CourseOutline.vue'
+import CourseEditorEmptyState from '@/components/CourseEditorEmptyState.vue'
+import CourseChaptersHeader from '@/components/Courses/CourseChaptersHeader.vue'
+import { useFoldablePanel } from '@/composables/useFoldablePanel'
+import ScormUploadDialog from '@/components/Modals/ScormUploadDialog.vue'
+import { openFormRoute } from '@/composables/useFormRoute'
+import {
+	useCourseFlowChanges,
+	useFlowChanges,
+} from '@/composables/useFlowChanges'
+import { setFormSource } from '@/composables/formTracking'
+import { useTelemetry } from '@framework/ui/telemetry/index'
 import BottomSheet from '@/components/BottomSheet.vue'
 import SkeletonLoader from '@/components/SkeletonLoader.vue'
+import ListSkeleton from '@/components/Skeletons/ListSkeleton.vue'
 import LessonForm from '@/pages/LessonForm.vue'
 import VideoStatistics from '@/components/Modals/VideoStatistics.vue'
 import {
@@ -112,7 +165,8 @@ const props = defineProps({
 const selectedModel = defineModel('selected', { default: null })
 const route = useRoute()
 const router = useRouter()
-const { isMobile } = useScreenSize()
+const { isMobile, isCompact } = useScreenSize()
+const { capture } = useTelemetry()
 const showChapters = ref(false)
 
 // Collapse the app sidebar while the lesson editor is open to give the
@@ -176,11 +230,13 @@ const selected = computed(() =>
 
 // "Add Lesson" opens an empty form; LessonForm creates the lesson once it has a
 // title.
-function onAddLesson({ chapter }) {
+// `source` says which control asked, for the lesson_created event.
+function onAddLesson({ chapter, source = 'outline' }) {
 	target.value = {
 		kind: 'draft',
 		chapter: chapter.name,
 		token: nextDraftToken(),
+		source,
 	}
 	showChapters.value = false
 }
@@ -192,6 +248,11 @@ function onAddLesson({ chapter }) {
 function onLessonCreated({ name, chapter }) {
 	const draft = target.value
 	if (draft?.kind !== 'draft' || draft.chapter !== chapter) return
+	capture('lesson_created', {
+		course: props.course.data.name,
+		chapter,
+		source: draft.source,
+	})
 	target.value = { kind: 'lesson', name, token: draft.token, chapter }
 	outline.reload()
 }
@@ -260,6 +321,12 @@ const outline = createResource({
 	// endpoint with course=undefined when CourseEditor mounts before the
 	// parent's course resource has loaded.
 	auto: false,
+})
+
+useCourseFlowChanges(props.course)
+useFlowChanges({
+	doctypes: ['Course Chapter', 'Course Lesson'],
+	reload: () => outline.reload(),
 })
 
 // Our own URL writes come back through the route watcher; skip those, and
@@ -359,6 +426,16 @@ watch(
 
 const lessonFormRef = ref(null)
 
+// A fresh form shows Flow's change: rendering into the open editor would
+// leave its mounted blocks behind.
+const lessonRevision = ref(0)
+useFlowChanges({
+	doctypes: ['Course Lesson'],
+	name: () => selected.value?.name,
+	isDirty: () => Boolean(lessonFormRef.value?.isDirty),
+	reload: () => lessonRevision.value++,
+})
+
 function saveSelectedLesson() {
 	lessonFormRef.value?.saveLesson?.()
 }
@@ -413,9 +490,36 @@ function openVideoStats() {
 	showStats.value = true
 }
 
-const courseOutlineRef = ref(null)
-function openAddChapter() {
-	courseOutlineRef.value?.openChapterForm?.(null)
+// A course without chapters has nothing to list, so the editor is one empty
+// state full-width rather than that plus a bare chapters panel. The panel
+// stays while the outline loads, so a course with chapters doesn't flash.
+const outlineVisible = computed(() => !outline.data || outline.data.length > 0)
+
+const {
+	isOpen: chaptersOpen,
+	fold: foldChaptersPanel,
+	open: openChaptersPanel,
+} = useFoldablePanel()
+const panelAvailable = computed(() => !isCompact.value && outlineVisible.value)
+
+// Opened from here rather than through the outline: on a phone the outline
+// lives in the chapters sheet, which isn't mounted while it is closed. The
+// form reports `source` with its chapter_created event.
+function openChapterForm(source = 'course_editor') {
+	setFormSource(source)
+	openFormRoute(router, {
+		name: 'ChapterForm',
+		params: { courseName: props.course.data.name, chapterName: 'new' },
+		hash: route.hash,
+		query: { ...route.query },
+	})
+}
+const openAddChapter = () => openChapterForm('course_editor')
+
+const showScormUpload = ref(false)
+function openScormUpload() {
+	showChapters.value = false
+	showScormUpload.value = true
 }
 
 defineExpose({
@@ -423,7 +527,7 @@ defineExpose({
 	isDirty,
 	lessonHasVideo,
 	openVideoStats,
-	openAddChapter,
+	outlineVisible,
 	lessonIndex,
 	lessonTotal,
 	hasPrev,

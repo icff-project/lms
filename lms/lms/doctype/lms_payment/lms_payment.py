@@ -5,14 +5,30 @@ import frappe
 from frappe import _
 from frappe.email.doctype.email_template.email_template import get_email_template
 from frappe.model.document import Document
-from frappe.utils import add_days, flt, nowdate
+from frappe.utils import add_days, cint, flt, nowdate
 from pypika import functions as fn
 
+from lms.lms.student_view import batch_learners
 from lms.lms.utils import get_lms_route
 
 
 class LMSPayment(Document):
-	pass
+	def validate(self):
+		self.validate_source()
+
+	def validate_source(self):
+		if self.source or self.flags.ignore_mandatory or self.is_exempt_from_source():
+			return
+		frappe.throw(_("Source is required."), frappe.MandatoryError)
+
+	def is_exempt_from_source(self):
+		# Staff recording a payment on a student's behalf may not know where the student came from.
+		# The flag lives only for that insert, so a later save inherits the exemption from a
+		# row that was stored without a source; one stored with a source cannot drop it.
+		previous = self.get_doc_before_save()
+		if previous:
+			return not previous.source
+		return bool(self.flags.recorded_by_staff)
 
 
 UNIQUE_PAYMENT_ID = "unique_payment_id"
@@ -131,10 +147,12 @@ def has_paid_later(payment):
 
 def is_batch_sold_out(payment):
 	if payment.payment_for_document_type == "LMS Batch":
-		seat_count = frappe.get_cached_value("LMS Batch", payment.payment_for_document, "seat_count")
-		number_of_students = frappe.db.count("LMS Batch Enrollment", {"batch": payment.payment_for_document})
+		seat_count = cint(frappe.get_cached_value("LMS Batch", payment.payment_for_document, "seat_count"))
+		number_of_students = frappe.db.count(
+			"LMS Batch Enrollment", batch_learners(payment.payment_for_document)
+		)
 
-		if seat_count <= number_of_students:
+		if seat_count and seat_count <= number_of_students:
 			return True
 
 	return False

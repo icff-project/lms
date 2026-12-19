@@ -2,88 +2,93 @@
 	<FormShell
 		:title="isEdit ? __('Edit Chapter') : __('Add Chapter')"
 		size="lg"
+		:message="refusal"
 		@close="close"
 	>
 		<template #default>
-			<div v-if="!canManageChapters" class="p-4 text-p-base text-ink-gray-6">
-				{{ refusal }}
-			</div>
-			<div v-else data-testid="chapter-fields" class="space-y-4 text-base">
-				<FormControl
-					label="Title"
-					v-model="chapter.title"
-					:required="true"
-					autocomplete="off"
-					autofocus
-				/>
-				<BooleanSwitch
-					size="sm"
-					:label="__('SCORM Package')"
-					:description="
-						__(
-							'Enable this only if you want to upload a SCORM package as a chapter.'
-						)
-					"
-					v-model="chapter.is_scorm_package"
-				/>
-				<div v-if="chapter.is_scorm_package">
-					<FileUploader
-						v-if="!chapter.scorm_package"
-						:fileTypes="['.zip']"
-						:private="true"
-						:validateFile="validateFile"
-						@success="(file) => (chapter.scorm_package = file)"
-					>
-						<template v-slot="{ file, progress, uploading, openFileSelector }">
-							<Button @click="openFileSelector" :loading="uploading">
-								{{ uploadLabel(uploading, progress) }}
-							</Button>
-						</template>
-					</FileUploader>
-					<div v-else class="flex items-center">
-						<div class="border rounded-5 p-2 me-2 shrink-0">
-							<span class="lucide-file-text h-5 w-5 text-ink-gray-7" />
-						</div>
-						<div class="flex min-w-0 flex-1 flex-col">
-							<span
-								class="truncate text-ink-gray-9"
-								:title="chapter.scorm_package.file_name"
-							>
-								{{ chapter.scorm_package.file_name }}
-							</span>
-							<span
-								v-if="chapter.scorm_package.file_size"
-								class="text-sm text-ink-gray-4 mt-1"
-							>
-								{{ getFileSize(chapter.scorm_package.file_size) }}
-							</span>
-						</div>
-						<button
-							type="button"
-							:aria-label="__('Remove file')"
-							@click="() => (chapter.scorm_package = null)"
-							class="-m-0.5 ms-3.5 size-6 shrink-0 cursor-pointer p-0.5"
+			<SkeletonOverlay :active="outline.loading && !outline.data">
+				<template #skeleton>
+					<FormSkeleton :fields="1" :switches="1" />
+				</template>
+				<div data-testid="chapter-fields" class="space-y-4 text-base">
+					<FormControl
+						:label="__('Title')"
+						v-model="chapter.title"
+						:required="true"
+						autocomplete="off"
+						autofocus
+					/>
+					<BooleanSwitch
+						size="sm"
+						:label="__('SCORM Package')"
+						:description="
+							__(
+								'Enable this only if you want to upload a SCORM package as a chapter.'
+							)
+						"
+						v-model="chapter.is_scorm_package"
+					/>
+					<div v-if="chapter.is_scorm_package">
+						<FileUploader
+							v-if="!chapter.scorm_package"
+							:fileTypes="['.zip']"
+							:private="true"
+							:uploadEndpoint="ZIP_UPLOAD_ENDPOINT"
+							:validateFile="validateFile"
+							@success="(file) => (chapter.scorm_package = file)"
+							@failure="onUploadFailure"
 						>
-							<span
-								class="lucide-x bg-surface-gray-3 rounded-5 w-5 h-5 p-1"
-								aria-hidden="true"
-							/>
-						</button>
+							<template
+								v-slot="{ file, progress, uploading, openFileSelector }"
+							>
+								<Button @click="openFileSelector" :loading="uploading">
+									{{ uploadLabel(uploading, progress) }}
+								</Button>
+							</template>
+						</FileUploader>
+						<div v-else class="flex items-center">
+							<div class="border rounded-5 p-2 me-2 shrink-0">
+								<span class="lucide-file-text h-5 w-5 text-ink-gray-7" />
+							</div>
+							<div class="flex min-w-0 flex-1 flex-col">
+								<span
+									class="truncate text-ink-gray-9"
+									:title="chapter.scorm_package.file_name"
+								>
+									{{ chapter.scorm_package.file_name }}
+								</span>
+								<span
+									v-if="chapter.scorm_package.file_size"
+									class="text-sm text-ink-gray-4 mt-1"
+								>
+									{{ getFileSize(chapter.scorm_package.file_size) }}
+								</span>
+							</div>
+							<button
+								type="button"
+								:aria-label="__('Remove file')"
+								@click="() => (chapter.scorm_package = null)"
+								class="-m-0.5 ms-3.5 size-6 shrink-0 cursor-pointer p-0.5"
+							>
+								<span
+									class="lucide-x bg-surface-gray-3 rounded-5 w-5 h-5 p-1"
+									aria-hidden="true"
+								/>
+							</button>
+						</div>
 					</div>
 				</div>
-			</div>
+			</SkeletonOverlay>
 		</template>
 		<template #actions>
-			<div v-if="canManageChapters" class="flex items-center justify-end">
-				<HeaderButton
-					data-testid="chapter-save"
-					:label="isEdit ? __('Save') : __('Add')"
-					variant="solid"
-					:loading="chapterResource.loading"
-					:disabled="isEdit && !chapterDetail"
-					@click="saveChapter()"
-				/>
-			</div>
+			<HeaderButton
+				data-testid="chapter-save"
+				:label="isEdit ? __('Save') : __('Add')"
+				variant="solid"
+				:loading="chapterResource.loading"
+				:disabled="isEdit && !chapterDetail"
+				@click="saveChapter()"
+			/>
 		</template>
 	</FormShell>
 </template>
@@ -102,8 +107,12 @@ import { computed, inject, onMounted, reactive, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getFileSize } from '@/utils/'
 import { resourceErrorMessage, submitResource } from '@/utils/resource'
-import { useOnboarding } from '@framework/ui/components/Onboarding/index'
+import { ZIP_UPLOAD_ENDPOINT } from '@/utils/zipUpload'
+import { useTelemetry } from '@framework/ui/telemetry/index'
+import { takeFormSource } from '@/composables/formTracking'
 import FormShell from '@/components/FormShell.vue'
+import FormSkeleton from '@/components/Skeletons/FormSkeleton.vue'
+import SkeletonOverlay from '@/components/Skeletons/SkeletonOverlay.vue'
 import HeaderButton from '@/components/HeaderButton.vue'
 import { useFormRoute } from '@/composables/useFormRoute'
 import type { OutlineChapter, Resource, SessionUser } from '@/types'
@@ -139,7 +148,6 @@ const props = defineProps<{
 
 const route = useRoute()
 const user = inject<SessionUser>('$user')!
-const { updateOnboardingStep } = useOnboarding('learning')
 
 // House style for a route that serves both create and edit
 // (`/job-opening/:jobName/edit`, JobForm.vue:147-149).
@@ -162,14 +170,14 @@ const { close, saveAndReplace } = useFormRoute(parent)
 // UX gate only, lifted off CourseOutline.vue:79, which gated the modal's very
 // existence on a signed-in user. A URL does not go through that v-if. The
 // authorization boundary is server-side: upsert_chapter calls
-// can_modify_course() and throws PermissionError (lms/lms/api.py:1369-1370).
+// can_author_course() and throws PermissionError.
 const canManageChapters = computed(() => Boolean(user.data))
 
-// Built here rather than inline in the template because vue-tsc currently
-// cannot see the `__` augmentation on ComponentCustomProperties, so every
-// template call site is an error; the global `__` declaration works fine from
-// script. Same string either way.
-const refusal = __('You are not permitted to manage chapters.')
+const refusal = computed(() =>
+	canManageChapters.value
+		? null
+		: __('You are not permitted to manage chapters.')
+)
 
 const chapter = reactive<ChapterFields>({
 	title: '',
@@ -193,7 +201,7 @@ const chapter = reactive<ChapterFields>({
 // The outline row, not the Course Chapter doc, is the right source: build_outline
 // expands `scorm_package` into its File record, which the summary here and the re-save
 // both need. Since the field moved to permlevel 1 a document fetch would return nothing
-// to a role without that grant, and the outline answers off the same can_modify_course
+// to a role without that grant, and the outline answers off the same can_author_course
 // predicate upsert_chapter refuses this form's save on.
 const outline = createResource({
 	url: 'lms.lms.utils.get_course_outline',
@@ -208,6 +216,10 @@ const outline = createResource({
 
 // C3 — the old watch had no `immediate`, so a directly-mounted route rendered
 // an empty form. Nothing else fills this key, so edit mode always fetches.
+const { capture } = useTelemetry()
+// Read once, at mount: the opener sets it just before navigating here.
+const formSource = takeFormSource()
+
 onMounted(() => {
 	if (isEdit.value) outline.fetch()
 })
@@ -262,15 +274,14 @@ const validateChapter = (): string | undefined => {
 }
 
 const saveChapter = () => {
-	if (!canManageChapters.value) return
+	if (!canManageChapters.value || chapterResource.loading) return
 	// Edit mode before the outline lands would post a blank title over a real
 	// chapter; the button is disabled for the same reason.
 	if (isEdit.value && !chapterDetail.value) return
 	// submitResource, not a bare submit(): createResource's handleError calls
 	// onError and then RETHROWS, so a bare statement leaves a rejected promise
 	// nobody handles on every validation failure or 500. It also keeps a throw
-	// from onSuccess — updateOnboardingStep throws when onboarding is not
-	// registered — out of frappe-ui's error path, so a saved chapter is never
+	// from onSuccess out of frappe-ui's error path, so a saved chapter is never
 	// reported as a failed one. Validation runs in the helper because
 	// createResource's `validate` wraps the message in new Error(), which this
 	// onError could only ever render as a bare "Error".
@@ -281,8 +292,10 @@ const saveChapter = () => {
 			validate: validateChapter,
 			onSuccess() {
 				if (!isEdit.value) {
-					if (user.data?.is_system_manager)
-						updateOnboardingStep('create_first_chapter')
+					capture('chapter_created', {
+						course: props.courseName,
+						source: formSource,
+					})
 				}
 				// Stands in for the modal's `created`/`updated` emits: a route
 				// component has no parent listening, so refresh the outline the
@@ -304,6 +317,16 @@ const saveChapter = () => {
 				toast.error(resourceErrorMessage(err))
 			},
 		}
+	)
+}
+
+// The custom slot hides FileUploader's own error line, so a rejected zip has to
+// be reported here. Validation fails with a string, an upload with an Error.
+const onUploadFailure = (err: unknown) => {
+	toast.error(
+		err instanceof Error && err.message
+			? err.message
+			: resourceErrorMessage(err, __('Error Uploading File'))
 	)
 }
 

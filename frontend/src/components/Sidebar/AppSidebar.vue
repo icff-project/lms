@@ -7,7 +7,7 @@
 		@update:collapsed="setCollapsed"
 	>
 		<UserDropdown />
-		<div class="min-h-0 flex-1 overflow-y-auto px-2 pt-2">
+		<ScrollArea class="min-h-0 flex-1" viewportClass="px-2 pt-2">
 			<div v-if="sidebarSettings.data" class="flex flex-col gap-0.5">
 				<template v-for="row in sidebarRows" :key="row.key">
 					<div v-if="row.kind === 'gap'" class="h-2.5" aria-hidden="true" />
@@ -27,7 +27,7 @@
 					<SidebarLink v-else :link="row.link" />
 				</template>
 			</div>
-		</div>
+		</ScrollArea>
 		<div class="mt-auto flex flex-col gap-1 px-2 pb-2">
 			<div
 				v-if="readOnlyMode && !sidebarStore.isSidebarCollapsed"
@@ -35,39 +35,113 @@
 			>
 				{{ readOnlyNotice }}
 			</div>
-			<template v-if="isStudent && !profileIsComplete">
+			<template v-if="!isLoggedIn">
 				<SidebarItem
 					v-if="sidebarStore.isSidebarCollapsed"
-					:label="__('Complete your profile')"
+					:label="__('Log in')"
+					icon="lucide-log-in"
+					:active="false"
+					:onClick="() => redirectToLogin()"
+				/>
+				<!-- Raised, as a card in the sidebar. -->
+				<SidebarCard
+					v-else
+					class="!border-transparent !bg-surface-elevation-2 shadow-sm"
+					data-testid="sidebar-log-in"
+					:title="__('Log in')"
+					:description="
+						__('Log in or sign up to enroll and keep track of your progress.')
+					"
+					icon="lucide-log-in"
+					:action="{
+						label: __('Log in'),
+						variant: 'solid',
+						onClick: () => redirectToLogin(),
+					}"
+				/>
+			</template>
+			<template v-if="isStudent && !profileIsComplete && !profileNudgeHidden">
+				<SidebarItem
+					v-if="sidebarStore.isSidebarCollapsed"
+					:label="__('Fill in your profile')"
 					icon="lucide-user"
 					:route="profileRoute"
 					:active="false"
 				/>
 				<SidebarCard
 					v-else
-					:title="__('Complete your profile')"
-					:description="
-						__('Highlight what makes you unique and show your skills.')
-					"
+					class="!border-transparent !bg-surface-elevation-2 shadow-sm"
 					icon="lucide-user"
-					:action="{
-						label: __('My Profile'),
-						route: profileRoute,
-						iconLeft: 'lucide-chevrons-right',
-					}"
-				/>
+				>
+					<template #title>
+						<span class="block pe-7">{{ __('Fill in your profile') }}</span>
+						<div class="absolute end-1.5 top-1.5">
+							<Dropdown
+								:options="[
+									{
+										label: __('Hide for now'),
+										icon: 'lucide-eye-off',
+										onClick: closeProfileNudge,
+									},
+									{
+										label: __('Don\'t show again'),
+										icon: 'lucide-bell-off',
+										onClick: hideProfileNudgeForGood,
+									},
+								]"
+								side="right"
+							>
+								<Button
+									variant="ghost"
+									size="xs"
+									icon="lucide-x"
+									:aria-label="__('Close')"
+								/>
+							</Dropdown>
+						</div>
+					</template>
+					<template #description>
+						{{
+							__('A photo, a headline and a short bio help people know you.')
+						}}
+					</template>
+					<template #actions>
+						<div class="flex flex-col gap-3">
+							<div class="flex items-center gap-2">
+								<div class="flex flex-1 gap-1" aria-hidden="true">
+									<span
+										v-for="(done, index) in profileSteps"
+										:key="index"
+										class="h-1 flex-1 rounded-full"
+										:class="done ? 'bg-surface-gray-7' : 'bg-surface-gray-3'"
+									/>
+								</div>
+								<span class="text-p-xs text-ink-gray-6">
+									{{
+										__('{0} of {1}').format(
+											profileSteps.filter(Boolean).length,
+											profileSteps.length
+										)
+									}}
+								</span>
+							</div>
+							<Button
+								class="w-full"
+								variant="subtle"
+								size="sm"
+								:label="__('Finish my profile')"
+								:route="profileRoute"
+							/>
+						</div>
+					</template>
+				</SidebarCard>
 			</template>
 			<TrialBanner
-				v-if="
-					userResource.data?.is_system_manager && userResource.data?.is_fc_site
-				"
+				v-if="isV1CloudAdmin()"
 				:isSidebarCollapsed="sidebarStore.isSidebarCollapsed"
+				:afterUpgrade="() => capture('upgrade_plan_from_trial_banner')"
 			/>
-			<GettingStartedBanner
-				v-if="showOnboarding && !isOnboardingStepsCompleted"
-				:isSidebarCollapsed="sidebarStore.isSidebarCollapsed"
-				appName="learning"
-			/>
+			<TrialCard :collapsed="sidebarStore.isSidebarCollapsed" />
 			<div
 				v-if="readOnlyMode && sidebarStore.isSidebarCollapsed"
 				class="mt-4 flex ps-2"
@@ -86,38 +160,16 @@
 				<span class="sr-only">{{ readOnlyNotice }}</span>
 			</div>
 			<SidebarItem
-				v-if="showOnboarding"
+				v-if="seesHelp"
 				class="mt-2"
 				:label="__('Help')"
 				icon="lucide-circle-help"
 				:active="false"
 				:onClick="toggleHelp"
 			/>
-			<SidebarCollapseToggle
-				class="mt-1"
-				:aria-label="
-					sidebarStore.isSidebarCollapsed ? __('Expand') : __('Collapse')
-				"
-			/>
+			<SidebarCollapseButton class="mt-1" />
 		</div>
-		<HelpModal
-			data-testid="onboarding-help-modal"
-			v-if="showOnboarding && showHelpModal"
-			v-model="showHelpModal"
-			v-model:articles="articles"
-			appName="learning"
-			title="Frappe Learning"
-			:logo="LMSLogo"
-			:afterSkip="(step) => capture('onboarding_step_skipped_' + step)"
-			:afterSkipAll="() => capture('onboarding_steps_skipped')"
-			:afterReset="(step) => capture('onboarding_step_reset_' + step)"
-			:afterResetAll="() => capture('onboarding_steps_reset')"
-			docsLink="https://docs.frappe.io/learning"
-		/>
-		<IntermediateStepModal
-			v-model="showIntermediateModal"
-			:currentStep="currentStep"
-		/>
+		<HelpPanel v-if="seesHelp && helpOpen" />
 	</Sidebar>
 	<CommandPalette v-model="settingsStore.isCommandPaletteOpen" />
 </template>
@@ -125,13 +177,21 @@
 <script setup>
 import { getSidebarLinks } from '@/utils'
 import { usersStore } from '@/stores/user'
+import { storeToRefs } from 'pinia'
+import { sessionStore } from '@/stores/session'
+import { seesOnboarding } from '@/utils/onboarding'
+import { helpOpen } from '@/utils/help'
+import HelpPanel from '@/components/Sidebar/HelpPanel.vue'
+import { redirectToLogin } from '@/utils/login'
 import { useSidebar } from '@/stores/sidebar'
 import { useSettings } from '@/stores/settings'
 import {
+	Button,
 	call,
+	Dropdown,
+	ScrollArea,
 	Sidebar,
 	SidebarCard,
-	SidebarCollapseToggle,
 	SidebarItem,
 	SidebarSection,
 	Tooltip,
@@ -139,43 +199,15 @@ import {
 import { buildSidebarRows } from '@/utils/sidebarRows'
 import LMSLogo from '@/components/Icons/LMSLogo.vue'
 import { useRouter } from 'vue-router'
-import { openFormRoute } from '@/composables/useFormRoute'
-import {
-	ref,
-	onMounted,
-	inject,
-	watch,
-	reactive,
-	markRaw,
-	h,
-	onUnmounted,
-	computed,
-} from 'vue'
-import {
-	BookOpen,
-	CircleHelp,
-	FolderTree,
-	FileText,
-	UserPlus,
-	Users,
-	BookText,
-} from 'lucide-vue-next'
+import { ref, onMounted, inject, watch, onUnmounted, computed } from 'vue'
 import { TrialBanner } from '@framework/ui/components/TrialBanner/index'
-import {
-	HelpModal,
-	GettingStartedBanner,
-	useOnboarding,
-	showHelpModal,
-	minimize,
-	IntermediateStepModal,
-} from '@framework/ui/components/Onboarding/index'
 import { useTelemetry } from '@framework/ui/telemetry/index'
-import { setFormSource } from '@/composables/formTracking'
-import InviteIcon from '@/components/Icons/InviteIcon.vue'
 import UserDropdown from '@/components/Sidebar/UserDropdown.vue'
+import TrialCard from '@/components/Sidebar/TrialCard.vue'
+import { isV1CloudAdmin } from '@/composables/cloudSettings'
 import SidebarLink from '@/components/Sidebar/SidebarLink.vue'
+import SidebarCollapseButton from '@/components/Sidebar/SidebarCollapseButton.vue'
 import CommandPalette from '@/components/CommandPalette/CommandPalette.vue'
-import { pushSettingsHash } from '@/composables/useSettingsHash'
 import {
 	loadUnreadCount,
 	unreadCount,
@@ -190,34 +222,24 @@ const { capture } = useTelemetry()
 const isInstructor = ref(false)
 const { sidebarSettings, programs, loadSidebarSettings } = useSettings()
 const settingsStore = useSettings()
-const showOnboarding = ref(false)
-const showIntermediateModal = ref(false)
-const currentStep = ref({})
+// Help is for whoever runs the site: system managers and moderators.
+const seesHelp = computed(() => seesOnboarding(userResource.data))
 const router = useRouter()
-let onboardingDetails
-let isOnboardingStepsCompleted = false
 const readOnlyMode = window.read_only_mode
 const readOnlyNotice = __(
 	'This site is being updated. You will not be able to make any changes. Full access will be restored shortly.'
 )
-const openCourseForm = () => {
-	setFormSource('onboarding')
-	openFormRoute(router, { name: 'NewCourse' })
-}
-
-// Opens the help panel, or brings it back when it was minimized.
 const toggleHelp = () => {
-	showHelpModal.value = minimize.value ? true : !showHelpModal.value
-	minimize.value = !showHelpModal.value
+	helpOpen.value = !helpOpen.value
+	if (helpOpen.value) {
+		capture('onboarding_help_opened', {
+			role: userResource.data?.is_system_manager
+				? 'system_manager'
+				: 'moderator',
+		})
+	}
 }
-const iconProps = {
-	strokeWidth: 1.5,
-	width: 16,
-	height: 16,
-}
-
 onMounted(() => {
-	setUpOnboarding()
 	addKeyboardShortcut()
 	updateSidebarLinks()
 	loadUnreadCount()
@@ -269,230 +291,11 @@ const setCollapsed = (collapsed) => {
 	localStorage.setItem('isSidebarCollapsed', JSON.stringify(collapsed))
 }
 
-const getFirstCourse = async () => {
-	let firstCourse = localStorage.getItem('firstCourse')
-	if (firstCourse) return firstCourse
-	return await call('lms.lms.onboarding.get_first_course')
-}
-
-const getFirstBatch = async () => {
-	let firstBatch = localStorage.getItem('firstBatch')
-	if (firstBatch) return firstBatch
-	return await call('lms.lms.onboarding.get_first_batch')
-}
-
-const steps = reactive([
-	{
-		name: 'create_first_course',
-		title: __('Create your first course'),
-		icon: markRaw(h(BookOpen, iconProps)),
-		completed: false,
-		onClick: () => {
-			minimize.value = true
-			// Opens the form itself: sent to the course list instead, nothing
-			// happened when the list was already open.
-			openCourseForm()
-		},
-	},
-	{
-		name: 'create_first_chapter',
-		title: __('Add your first chapter'),
-		icon: markRaw(h(FolderTree, iconProps)),
-		completed: false,
-		dependsOn: 'create_first_course',
-		onClick: async () => {
-			minimize.value = true
-			let course = await getFirstCourse()
-			if (course) {
-				router.push({
-					name: 'CourseDetail',
-					params: { courseName: course },
-					hash: '#editor',
-				})
-			} else {
-				openCourseForm()
-			}
-		},
-	},
-	{
-		name: 'create_first_lesson',
-		title: __('Add your first lesson'),
-		icon: markRaw(h(FileText, iconProps)),
-		completed: false,
-		dependsOn: 'create_first_chapter',
-		onClick: async () => {
-			minimize.value = true
-			let course = await getFirstCourse()
-			if (course) {
-				router.push({
-					name: 'CourseDetail',
-					params: { courseName: course },
-					hash: '#editor',
-				})
-			} else {
-				openCourseForm()
-			}
-		},
-	},
-	{
-		name: 'create_first_quiz',
-		title: __('Create your first quiz'),
-		icon: markRaw(h(CircleHelp, iconProps)),
-		completed: false,
-		dependsOn: 'create_first_course',
-		onClick: () => {
-			minimize.value = true
-			router.push({ name: 'Quizzes' })
-		},
-	},
-	{
-		name: 'invite_students',
-		title: __('Invite your team and students'),
-		icon: markRaw(h(InviteIcon, iconProps)),
-		completed: false,
-		onClick: () => {
-			minimize.value = true
-			pushSettingsHash(router, 'members')
-		},
-	},
-	{
-		name: 'create_first_batch',
-		title: __('Create your first batch'),
-		icon: markRaw(h(Users, iconProps)),
-		completed: false,
-		onClick: () => {
-			minimize.value = true
-			setFormSource('onboarding')
-			openFormRoute(router, { name: 'NewBatch' })
-		},
-	},
-	{
-		name: 'add_batch_student',
-		title: __('Add students to your batch'),
-		icon: markRaw(h(UserPlus, iconProps)),
-		completed: false,
-		dependsOn: 'create_first_batch',
-		onClick: async () => {
-			minimize.value = true
-			let batch = await getFirstBatch()
-			if (batch) {
-				router.push({
-					name: 'BatchDetail',
-					params: {
-						batchName: batch,
-					},
-				})
-			} else {
-				router.push({ name: 'Batches' })
-			}
-		},
-	},
-	{
-		name: 'add_batch_course',
-		title: __('Add courses to your batch'),
-		icon: markRaw(h(BookText, iconProps)),
-		completed: false,
-		dependsOn: 'create_first_batch',
-		onClick: async () => {
-			minimize.value = true
-			let batch = await getFirstBatch()
-			if (batch) {
-				router.push({
-					name: 'BatchDetail',
-					params: {
-						batchName: batch,
-					},
-					hash: '#courses',
-				})
-			} else {
-				router.push({ name: 'Batches' })
-			}
-		},
-	},
-])
-
-const articles = ref([
-	{
-		title: __('Introduction'),
-		opened: false,
-		subArticles: [
-			{ name: 'introduction', title: __('Introduction') },
-			{ name: 'setting-up', title: __('Setting up') },
-		],
-	},
-	{
-		title: __('Creating a course'),
-		opened: false,
-		subArticles: [
-			{ name: 'create-a-course', title: __('Create a course') },
-			{ name: 'add-a-chapter', title: __('Add a chapter') },
-			{ name: 'add-a-lesson', title: __('Add a lesson') },
-		],
-	},
-	{
-		title: __('Creating a batch'),
-		opened: false,
-		subArticles: [
-			{ name: 'create-a-batch', title: __('Create a batch') },
-			{ name: 'create-a-live-class', title: __('Create a live class') },
-		],
-	},
-	{
-		title: __('Learning Paths'),
-		opened: false,
-		subArticles: [{ name: 'add-a-program', title: __('Add a program') }],
-	},
-	{
-		title: __('Assessments'),
-		opened: false,
-		subArticles: [
-			{ name: 'quizzes', title: __('Quizzes') },
-			{ name: 'assignments', title: __('Assignments') },
-		],
-	},
-	{
-		title: __('Certification'),
-		opened: false,
-		subArticles: [
-			{ name: 'issue-a-certificate', title: __('Issue a Certificate') },
-			{
-				name: 'custom-certificate-templates',
-				title: __('Custom Certificate Templates'),
-			},
-		],
-	},
-	{
-		title: __('Monetization'),
-		opened: false,
-		subArticles: [
-			{
-				name: 'setting-up-payment-gateway',
-				title: __('Setting up payment gateway'),
-			},
-		],
-	},
-	{
-		title: __('Settings'),
-		opened: false,
-		subArticles: [{ name: 'roles', title: __('Roles') }],
-	},
-])
-
-const setUpOnboarding = () => {
-	if (userResource.data?.is_system_manager) {
-		onboardingDetails = useOnboarding('learning')
-		onboardingDetails.setUp(steps)
-		isOnboardingStepsCompleted = onboardingDetails.isOnboardingStepsCompleted
-		showOnboarding.value = true
-	}
-}
-
 watch(userResource, async () => {
 	await userResource.promise
 	if (userResource.data) {
 		isInstructor.value = userResource.data.is_instructor
 		await programs.reload()
-		setUpOnboarding()
 	}
 	updateSidebarLinks()
 })
@@ -517,10 +320,56 @@ const isStudent = computed(() => {
 	return userResource.data?.is_student
 })
 
+const { isLoggedIn } = storeToRefs(sessionStore())
+
 const profileRoute = computed(() => ({
 	name: 'Profile',
 	params: { username: userResource.data?.username },
 }))
+
+// Closing the card hides it until the next login; "Don't show this again" is
+// saved for the user. The login is told apart by its time.
+const profileNudgeKey = computed(
+	() => `profileNudgeClosed:${userResource.data?.name}`
+)
+const closedForLogin = ref(false)
+const readClosedLogin = () => {
+	try {
+		return localStorage.getItem(profileNudgeKey.value)
+	} catch {
+		return null
+	}
+}
+const profileNudgeHidden = computed(
+	() =>
+		Boolean(userResource.data?.hide_profile_nudge) ||
+		closedForLogin.value ||
+		(Boolean(userResource.data?.last_login) &&
+			readClosedLogin() === String(userResource.data?.last_login))
+)
+const closeProfileNudge = () => {
+	closedForLogin.value = true
+	try {
+		localStorage.setItem(
+			profileNudgeKey.value,
+			String(userResource.data?.last_login || '')
+		)
+	} catch {
+		// Without storage the card still hides for this visit.
+	}
+}
+const hideProfileNudgeForGood = () => {
+	closedForLogin.value = true
+	call('lms.lms.api.hide_profile_nudge').then(() => {
+		if (userResource.data) userResource.data.hide_profile_nudge = 1
+	})
+}
+
+const profileSteps = computed(() => [
+	Boolean(userResource.data?.user_image),
+	Boolean(userResource.data?.headline),
+	Boolean(userResource.data?.bio),
+])
 
 const profileIsComplete = computed(() => {
 	return (
@@ -535,3 +384,10 @@ onUnmounted(() => {
 	window.removeEventListener('keydown', onKeyboardShortcut)
 })
 </script>
+
+<style scoped>
+.getting-started :deep(.overflow-y-auto) {
+	scrollbar-width: thin;
+	scrollbar-color: var(--outline-gray-3) transparent;
+}
+</style>

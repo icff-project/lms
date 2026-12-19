@@ -25,7 +25,7 @@
 					v-model="member.first_name"
 					:label="__('First Name')"
 					type="text"
-					placeholder="Ada"
+					:placeholder="__('Ada')"
 					required
 					autocomplete="off"
 				/>
@@ -33,7 +33,7 @@
 					v-model="member.last_name"
 					:label="__('Last Name')"
 					type="text"
-					placeholder="Lovelace"
+					:placeholder="__('Lovelace')"
 					autocomplete="off"
 				/>
 				<FormControl
@@ -70,7 +70,7 @@
 					v-model="member.location"
 					:label="__('Location')"
 					type="text"
-					placeholder="London"
+					:placeholder="__('London')"
 					autocomplete="off"
 				/>
 			</div>
@@ -99,7 +99,6 @@
 <script setup lang="ts">
 import { FormControl, LoadingIndicator, call, createResource } from 'frappe-ui'
 import { computed, inject, reactive, ref, watch } from 'vue'
-import { useOnboarding } from '@framework/ui/components/Onboarding/index'
 import { useTelemetry } from '@framework/ui/telemetry/index'
 import RoleSwitches from '@/components/Controls/RoleSwitches.vue'
 import SettingsLayout from '@/components/Layouts/settings/desktop/SettingsLayout.vue'
@@ -132,7 +131,6 @@ const emit = defineEmits<{ back: [] }>()
 
 const user = inject<SessionUser>('$user')!
 const { capture } = useTelemetry()
-const { updateOnboardingStep } = useOnboarding('learning')
 
 const state = useSaveState()
 const saving = state.saving
@@ -288,8 +286,6 @@ const save = () => {
 			if (doc) await settleSaved(doc, creating)
 
 			if (creating) {
-				if (user.data?.is_system_manager)
-					updateOnboardingStep('invite_students')
 				capture('user_added')
 			}
 		},

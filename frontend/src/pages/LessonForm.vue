@@ -11,20 +11,16 @@
 				{{ __('Lesson details') }}
 			</button>
 
-			<div v-else class="flex items-center justify-between gap-3">
-				<div class="flex items-center gap-3">
-					<Switch
-						v-model="lesson.include_in_preview"
-						:aria-labelledby="previewLabelId"
-						@update:modelValue="markDirty"
-					/>
-					<div class="flex items-center gap-1.5">
-						<span
-							:id="previewLabelId"
-							class="text-p-base font-medium text-ink-gray-8"
-						>
-							{{ __('Include in preview') }}
-						</span>
+			<SwitchRow
+				v-else
+				v-model="lesson.include_in_preview"
+				control-position="start"
+				:label="__('Include in preview')"
+				@update:modelValue="markDirty"
+			>
+				<template #label>
+					<span class="flex items-center gap-1.5">
+						{{ __('Include in preview') }}
 						<Tooltip
 							:text="
 								__(
@@ -34,37 +30,25 @@
 						>
 							<span
 								class="lucide-help-circle size-4 shrink-0 text-ink-gray-5"
+								@click.prevent
 							/>
 						</Tooltip>
-					</div>
-				</div>
-			</div>
+					</span>
+				</template>
+			</SwitchRow>
 
 			<BottomSheet v-model="showLessonDetails" :title="__('Lesson details')">
-				<div class="px-3 pb-2">
-					<div class="flex items-start justify-between gap-4 py-3">
-						<div class="min-w-0">
-							<div
-								:id="previewSheetLabelId"
-								class="text-p-base font-medium text-ink-gray-8"
-							>
-								{{ __('Include in preview') }}
-							</div>
-							<p class="mt-0.5 text-p-sm text-ink-gray-6">
-								{{
-									__(
-										'When on, anyone can preview this lesson without enrolling. Otherwise it is visible only to enrolled students.'
-									)
-								}}
-							</p>
-						</div>
-						<Switch
-							v-model="lesson.include_in_preview"
-							:aria-labelledby="previewSheetLabelId"
-							class="shrink-0"
-							@update:modelValue="markDirty"
-						/>
-					</div>
+				<div class="px-3 pb-5 pt-3">
+					<SwitchRow
+						v-model="lesson.include_in_preview"
+						:label="__('Include in preview')"
+						:description="
+							__(
+								'When on, anyone can preview this lesson without enrolling. Otherwise it is visible only to enrolled students.'
+							)
+						"
+						@update:modelValue="markDirty"
+					/>
 				</div>
 			</BottomSheet>
 
@@ -117,6 +101,7 @@
 
 			<BlockEditor
 				ref="editor"
+				class="!mx-0"
 				:uploadContext="contentUploadContext"
 				@change="markDirty"
 			/>
@@ -124,18 +109,11 @@
 	</div>
 </template>
 <script setup>
+import { redirectToLogin } from '@/utils/login'
 // The title textarea is `block` because a textarea is inline-block by default,
 // so it would sit on the parent's line box and carry its descender — 5px of
 // space under the title belonging to no rule and no gap.
-import {
-	Badge,
-	Button,
-	Switch,
-	call,
-	createResource,
-	toast,
-	Tooltip,
-} from 'frappe-ui'
+import { Badge, Button, call, createResource, toast, Tooltip } from 'frappe-ui'
 import {
 	reactive,
 	computed,
@@ -144,7 +122,6 @@ import {
 	ref,
 	nextTick,
 	onBeforeUnmount,
-	useId,
 } from 'vue'
 import { ChevronRight, NotebookPen } from 'lucide-vue-next'
 import { useDebounceFn, useEventListener } from '@vueuse/core'
@@ -160,8 +137,8 @@ import { resourceErrorMessage, submitResource } from '@/utils/resource'
 import { hasVideoContent } from '@/utils/video'
 import BlockEditor from '@/components/BlockEditor.vue'
 import BottomSheet from '@/components/BottomSheet.vue'
+import SwitchRow from '@/components/Controls/SwitchRow.vue'
 import { useScreenSize } from '@/utils/composables'
-import { useOnboarding } from '@framework/ui/components/Onboarding/index'
 import { useTelemetry } from '@framework/ui/telemetry/index'
 import {
 	useKeyboardShortcuts,
@@ -170,8 +147,6 @@ import {
 
 const { isMobile } = useScreenSize()
 const showLessonDetails = ref(false)
-const previewLabelId = useId()
-const previewSheetLabelId = useId()
 
 const editor = ref(null)
 const instructorEditor = ref(null)
@@ -236,7 +211,6 @@ const instructorUploadContext = reactive({
 	fieldname: 'instructor_content',
 })
 const { capture } = useTelemetry()
-const { updateOnboardingStep } = useOnboarding('learning')
 
 const emit = defineEmits(['saved', 'created'])
 
@@ -336,7 +310,8 @@ defineExpose({
 })
 
 onMounted(() => {
-	if (!user.data?.is_moderator && !user.data?.is_instructor) {
+	if (!user.data) redirectToLogin()
+	else if (!user.data.is_moderator && !user.data.is_instructor) {
 		window.location.href = '/login'
 	}
 	capture('lesson_form_opened')
@@ -655,11 +630,32 @@ const removeEmptyBlocks = (outputData) => {
 	return outputData
 }
 
-// submitResource, not a bare submit(): createResource rethrows after onError, so
-// a validation failure or a 500 left a rejected promise nobody handled. It also
-// awaits the chained reference insert, so the create only settles once the
-// lesson is actually in a chapter.
+// A save during the create waits, then saves again through the edit path.
+let createInFlight = null
+let saveAfterCreate = false
+
 const createNewLesson = () => {
+	if (createInFlight) {
+		saveAfterCreate = true
+		return createInFlight
+	}
+	createInFlight = insertLesson().finally(() => {
+		createInFlight = null
+		if (!saveAfterCreate) return
+		saveAfterCreate = false
+		// Re-run only once the edit path is open, or if nothing was created;
+		// re-running the create path after a success would link the lesson twice.
+		return Promise.resolve(lessonDetails.promise).then(() => {
+			if (lessonDetails.data?.lesson || !createdLesson.value) saveLesson()
+		})
+	})
+	return createInFlight
+}
+
+// submitResource, not a bare submit(): createResource rethrows after onError,
+// leaving a rejected promise nobody handled. It also awaits the chained
+// reference insert, so the create settles once the lesson is in a chapter.
+const insertLesson = () => {
 	// A previous attempt created the lesson and failed on the reference; another
 	// insert would leave a second, orphaned lesson behind. Reuse that one, saving
 	// the title the user may have edited before retrying.
@@ -698,9 +694,6 @@ const linkLesson = (lessonName) =>
 		{ lesson: lessonName },
 		{
 			onSuccess() {
-				if (user.data?.is_system_manager)
-					updateOnboardingStep('create_first_lesson')
-
 				toast.success(__('Lesson created successfully'))
 				isDirty.value = false
 				emit('saved', { isNew: true })

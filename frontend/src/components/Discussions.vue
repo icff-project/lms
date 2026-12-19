@@ -1,5 +1,5 @@
 <template>
-	<div>
+	<div v-if="!showsEmptyState">
 		<Button
 			v-if="!singleThread && !readOnlyMode"
 			class="float-end"
@@ -10,7 +10,10 @@
 			</template>
 			{{ __('New {0}').format(singularize(title)) }}
 		</Button>
-		<div class="text-2xl-semibold text-ink-gray-9">
+		<div
+			class="text-ink-gray-9"
+			:class="headingSize === 'lg' ? 'text-lg-semibold' : 'text-2xl-semibold'"
+		>
 			{{ __(title) }}
 		</div>
 	</div>
@@ -64,27 +67,54 @@
 				v-if="currentTopic"
 				:key="currentTopic.name"
 				:topic="currentTopic"
+				:doctype="props.doctype"
+				:docname="props.docname"
 				v-model:showTopics="showTopics"
 			/>
 		</div>
 	</div>
 	<div v-else-if="singleThread && topics.data">
-		<DiscussionReplies :topic="topics.data" :singleThread="singleThread" />
+		<DiscussionReplies
+			:topic="topics.data"
+			:singleThread="singleThread"
+			:doctype="props.doctype"
+			:docname="props.docname"
+		/>
 	</div>
-	<div
-		v-else
-		class="flex flex-col items-center justify-center border-2 border-dashed mt-5 py-8 rounded-5"
+	<EmptyStateLayout
+		v-else-if="singleThread && topics.error"
+		name="Discussions"
+		icon="lucide-message-circle"
+		width="lg"
+		:title="__('This discussion did not load')"
+		:description="
+			__(
+				'Reload to try again. If it still does not load, ask your site administrator to check the error log.'
+			)
+		"
 	>
-		<span class="lucide-message-square-text size-7 text-ink-gray-4 me-2" />
-		<div class="mt-2">
-			<div v-if="emptyStateTitle" class="font-medium mb-2">
-				{{ __(emptyStateTitle) }}
-			</div>
-			<div class="text-ink-gray-6">
-				{{ __(emptyStateText) }}
-			</div>
-		</div>
-	</div>
+		<Button :label="__('Reload')" @click="topics.reload()" />
+	</EmptyStateLayout>
+	<EmptyStateLayout
+		v-else-if="!singleThread && topics.data"
+		compact
+		name="Discussions"
+		icon="lucide-message-circle"
+		width="lg"
+		:title="
+			emptyStateTitle
+				? __(emptyStateTitle)
+				: __('No {0} yet').format(__(title).toLowerCase())
+		"
+		:description="__(emptyStateText)"
+	>
+		<Button v-if="!readOnlyMode" variant="subtle" @click="openTopicModal()">
+			<template #prefix>
+				<span class="lucide-plus size-4" />
+			</template>
+			{{ __('New {0}').format(singularize(title)) }}
+		</Button>
+	</EmptyStateLayout>
 	<DiscussionModal
 		v-model="showTopicModal"
 		:title="__('New {0}').format(title)"
@@ -98,7 +128,8 @@
 import { createResource, Button } from 'frappe-ui'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { singularize, timeAgo } from '@/utils'
-import { ref, watch, onMounted, inject, onUnmounted } from 'vue'
+import EmptyStateLayout from '@/components/Layouts/EmptyStateLayout.vue'
+import { computed, ref, watch, onMounted, inject, onUnmounted } from 'vue'
 import DiscussionReplies from '@/components/DiscussionReplies.vue'
 import DiscussionModal from '@/components/Modals/DiscussionModal.vue'
 import { getScrollContainer } from '@/utils/scrollContainer'
@@ -139,6 +170,11 @@ const props = defineProps({
 		type: Boolean,
 		default: false,
 	},
+	headingSize: {
+		type: String,
+		default: '2xl',
+		validator: (size) => ['lg', '2xl'].includes(size),
+	},
 })
 
 onMounted(() => {
@@ -171,6 +207,14 @@ const topics = createResource({
 		}
 	},
 })
+
+// An empty or failed list gets the whole area; the heading and its New button
+// would only repeat what the empty state already says and offers.
+const showsEmptyState = computed(
+	() =>
+		(props.singleThread && Boolean(topics.error)) ||
+		(!props.singleThread && Array.isArray(topics.data) && !topics.data.length)
+)
 
 const showReplies = (topic) => {
 	showTopics.value = false

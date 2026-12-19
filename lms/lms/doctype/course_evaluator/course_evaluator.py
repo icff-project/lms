@@ -8,6 +8,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, get_time, getdate, nowdate, nowtime
 
+from lms.lms.people import get_graders
 from lms.lms.utils import (
 	convert_from_system_timezone,
 	format_timezone,
@@ -56,7 +57,7 @@ class CourseEvaluator(Document):
 		if (
 			self.unavailable_from
 			and self.unavailable_to
-			and getdate(self.unavailable_from) >= getdate(self.unavailable_to)
+			and getdate(self.unavailable_to) < getdate(self.unavailable_from)
 		):
 			frappe.throw(_("Unavailable From Date cannot be greater than Unavailable To Date"))
 
@@ -89,13 +90,41 @@ class CourseEvaluator(Document):
 
 @frappe.whitelist()
 def get_schedule(course: str, batch: str = None):
-	evaluator = get_evaluator(course, batch)
+	"""Every slot at least one Grader is free for; the booking picks which of them."""
 	start_date = nowdate()
 	end_date = get_schedule_range_end_date(start_date, batch)
-	all_slots = get_all_slots(evaluator, start_date, end_date)
-	booked_slots = get_booked_slots(evaluator, start_date, end_date)
-	available = remove_booked_slots(all_slots, booked_slots)
+	slots = {}
+	for evaluator in get_schedulable_graders(course, batch):
+		for slot in get_open_slots(evaluator, start_date, end_date):
+			slots.setdefault((slot.date, str(slot.start_time), str(slot.end_time)), slot)
+	available = sorted(slots.values(), key=lambda slot: (slot.date, get_time(slot.start_time)))
 	return group_slots_by_display_date(available, get_evaluation_display_timezone(course, batch))
+
+
+def get_schedulable_graders(course: str, batch: str | None = None) -> list[str]:
+	"""Graders with a Course Evaluator schedule, the default evaluator first."""
+	graders = dict.fromkeys(
+		grader for grader in [get_evaluator(course, batch), *get_graders(course, batch)] if grader
+	)
+	return [grader for grader in graders if frappe.db.exists("Course Evaluator", grader)]
+
+
+def get_open_slots(evaluator: str, start_date, end_date) -> list:
+	all_slots = get_all_slots(evaluator, start_date, end_date)
+	return remove_booked_slots(all_slots, get_booked_slots(evaluator, start_date, end_date))
+
+
+def get_free_grader(course: str, batch: str | None, date, start_time, end_time) -> str | None:
+	"""The first Grader free at this slot, else the default evaluator so the slot
+	checks name who is busy."""
+	for evaluator in get_schedulable_graders(course, batch):
+		for slot in get_open_slots(evaluator, date, date):
+			if (get_time(slot.start_time), get_time(slot.end_time)) == (
+				get_time(start_time),
+				get_time(end_time),
+			):
+				return evaluator
+	return get_evaluator(course, batch)
 
 
 def get_all_slots(evaluator, start_date, end_date):
@@ -246,6 +275,17 @@ def get_unavailable_dates(evaluator):
 			unavailable_dates.append(current_date)
 			current_date = add_days(current_date, 1)
 	return unavailable_dates
+
+
+def clear_expired_time_off():
+	"""Daily: time off that ended before today no longer blocks anything."""
+	evaluator = frappe.qb.DocType("Course Evaluator")
+	(
+		frappe.qb.update(evaluator)
+		.set(evaluator.unavailable_from, None)
+		.set(evaluator.unavailable_to, None)
+		.where(evaluator.unavailable_to < getdate())
+	).run()
 
 
 def get_schedule_range_end_date(start_date, batch=None):

@@ -10,10 +10,35 @@
 		:loading="exercises.list.loading"
 		:has-next-page="exercises.hasNextPage"
 		v-model:page-length="pageLength"
-		empty-name="Programming Exercises"
+		:empty-name="__('Programming Exercises')"
 		empty-icon="lucide-code"
+		:empty-title="emptyState?.title"
+		:empty-description="emptyState?.description"
 		@load-more="exercises.next()"
 	>
+		<template #name>
+			<SkeletonText
+				v-if="totalExercises.data == null"
+				text=""
+				width="w-32"
+				class="w-32 motion-safe:animate-pulse"
+				aria-hidden="true"
+				data-testid="count-skeleton"
+			/>
+			<template v-else>{{
+				__('{0} Exercises').format(totalExercises.data)
+			}}</template>
+		</template>
+
+		<template v-if="emptyState" #empty-actions>
+			<EmptyStateActions
+				list="programming_exercises"
+				:create-label="__('New Programming Exercise')"
+				docs="https://docs.frappe.io/learning/assessments/programming-exercise"
+				@create="openExerciseForm('new')"
+			/>
+		</template>
+
 		<template #actions>
 			<HeaderButton
 				:route="{ name: 'ProgrammingExerciseSubmissions' }"
@@ -92,12 +117,26 @@ import {
 	type FrappeResourceError,
 } from 'frappe-ui'
 import ListPage from '@/components/Layouts/pages/ListPage.vue'
+import SkeletonText from '@/components/Skeletons/SkeletonText.vue'
+import EmptyStateActions from '@/components/EmptyStateActions.vue'
 import HeaderButton from '@/components/HeaderButton.vue'
 import Select from '@/components/Controls/Select.vue'
 import type { ListRow } from '@/types'
 
 import { sessionStore } from '@/stores/session'
 import { useRouter } from 'vue-router'
+
+// What lands in this list and how to start it, for the person who would fill it;
+// learners keep the default wording.
+const emptyState = computed(() => {
+	if (readOnlyMode) return null
+	return {
+		title: __('Create your first programming exercise'),
+		description: __(
+			'Learners write and run code in the browser, and test cases check their answers.'
+		),
+	}
+})
 
 const readOnlyMode = window.read_only_mode
 const { brand } = sessionStore()
@@ -192,8 +231,7 @@ const showDeleteConfirmation = (
 				theme: 'red',
 				variant: 'solid',
 				onClick({ close }: { close: () => void }) {
-					deleteExercises(selections, unselectAll)
-					close()
+					return deleteExercises(selections, unselectAll).then(close)
 				},
 			},
 		],
@@ -201,7 +239,7 @@ const showDeleteConfirmation = (
 }
 
 const deleteExercises = (selections: Set<string>, unselectAll: () => void) => {
-	Array.from(selections).forEach(async (exerciseName) => {
+	const deletions = Array.from(selections).map((exerciseName) =>
 		call('lms.lms.api.delete_programming_exercise', {
 			exercise: exerciseName,
 		})
@@ -213,8 +251,9 @@ const deleteExercises = (selections: Set<string>, unselectAll: () => void) => {
 				toast.error(__(error.message || error))
 				console.error('Error deleting exercise:', error)
 			})
-	})
+	)
 	unselectAll()
+	return Promise.all(deletions)
 }
 
 // Watch, not a listener. TextInput emits on both input and change.

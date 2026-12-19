@@ -1,6 +1,10 @@
 import { call, toast } from 'frappe-ui'
+import { audioUploadExtensions } from '@/utils/audio'
+import { markRaw } from 'vue'
+import FlowIcon from '@/components/Icons/FlowIcon.vue'
 import { ASSESSMENT_BLOCK_SELECTOR } from '@/utils/blockMount'
 import { Quiz } from '@/utils/quiz'
+import { AI_BLOCK_KINDS, aiLessonTool } from '@/utils/aiLessonBlock'
 import { Program } from '@/utils/program'
 import { Assignment } from '@/utils/assignment'
 import { Upload } from '@/utils/upload'
@@ -24,8 +28,8 @@ import {
 	clipboardTuneNames,
 } from '@/utils/blockTunes/clipboardTunes'
 import dayjs from '@/utils/dayjs'
-import Embed from '@editorjs/embed'
-import SimpleImage from '@editorjs/simple-image'
+import { SafeEmbed } from '@/utils/safeEmbed'
+import LessonImage from '@/utils/lessonImage'
 import Table from '@editorjs/table'
 import DOMPurify from 'dompurify'
 import { decodeEntities } from './inertHtml'
@@ -48,12 +52,7 @@ export function formatTime(timeString) {
 	if (!timeString) return ''
 	const [hour, minute] = timeString.split(':').map(Number)
 	const dummyDate = new Date(0, 0, 0, hour, minute)
-	const formattedTime = new Intl.DateTimeFormat('en-US', {
-		hour: 'numeric',
-		minute: 'numeric',
-		hour12: true,
-	}).format(dummyDate)
-	return formattedTime
+	return dayjs(dummyDate).format('h:mm A')
 }
 
 export function formatNumber(number) {
@@ -143,9 +142,16 @@ const frameTitle = (label) => `title="${escapeHTML(label)}"`
 export function getEditorTools(
 	isInstructorEditor = false,
 	uploadContext = {},
-	{ studentView = false } = {}
+	{ studentView = false, lesson = null, course = null, stepLabel = null } = {}
 ) {
+	const aiBlock = (kind) => ({
+		class: aiLessonTool(kind),
+		config: { lesson, course, stepLabel },
+	})
 	return {
+		...Object.fromEntries(
+			AI_BLOCK_KINDS.map((kind) => [kind, aiBlock(kind)])
+		),
 		header: {
 			class: Heading,
 			// Without this key EditorJS leaves tool.inlineTools empty, so the
@@ -154,7 +160,7 @@ export function getEditorTools(
 			// sanitizer then strips). Headings take the same toolbar as text.
 			inlineToolbar: INLINE_TOOLBAR_ORDER,
 			config: {
-				placeholder: 'Header',
+				placeholder: __('Header'),
 			},
 		},
 		list: {
@@ -190,7 +196,7 @@ export function getEditorTools(
 			class: Markdown,
 			inlineToolbar: INLINE_TOOLBAR_ORDER,
 		},
-		image: SimpleImage,
+		image: LessonImage,
 		stub: {
 			class: UnknownBlock,
 		},
@@ -225,7 +231,7 @@ export function getEditorTools(
 		cutBlock: clipboardTunes.cutBlock,
 		pasteBlock: clipboardTunes.pasteBlock,
 		embed: {
-			class: Embed,
+			class: SafeEmbed,
 			inlineToolbar: false,
 			config: {
 				services: {
@@ -283,7 +289,7 @@ export function getEditorTools(
 							__('Google Slides embed')
 						)} style='width: 100%; height: ${
 							window.innerWidth < 640 ? '15rem' : '30rem'
-						}; border: 1px solid var(--outline-gray-2); border-radius: 12px; margin: 1rem 0' frameborder='0' allowfullscreen='true'></iframe>`,
+						}; border: 1px solid var(--outline-gray-2); border-radius: 12px;' frameborder='0' allowfullscreen='true'></iframe>`,
 					},
 					drive: {
 						regex: /^https:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)\/view(\?.+)?$/,
@@ -317,7 +323,7 @@ export function getEditorTools(
 							'https://docs.google.com/presentation/d/<%= remote_id %>/embed',
 						html: `<iframe ${frameTitle(
 							__('Google Slides embed')
-						)} style='width: 100%; height: 30rem; border: 1px solid var(--outline-gray-2); border-radius: 12px; margin: 1rem 0;' frameborder='0' allowfullscreen='true'></iframe>`,
+						)} style='width: 100%; height: 30rem; border: 1px solid var(--outline-gray-2); border-radius: 12px;' frameborder='0' allowfullscreen='true'></iframe>`,
 					},
 					codesandbox: {
 						regex: /^https:\/\/codesandbox\.io\/(?:(?:p\/(?:sandbox|devbox)\/)|(?:embed\/)|(?:s\/))?([A-Za-z0-9_-]+)(?:[\/\?].*)?$/,
@@ -546,6 +552,15 @@ const getSidebarItems = (forMobile = false) => {
 						return !forMobile && userResource?.data
 					},
 				},
+				{
+					label: 'Flow',
+					icon: markRaw(FlowIcon),
+					action: 'flow',
+					shortcut: 'Mod+I',
+					condition: () => {
+						return userResource?.data?.can_use_flow
+					},
+				},
 			],
 		},
 		{
@@ -732,6 +747,8 @@ export function singularize(word) {
 	)
 }
 
+export const assignmentVideoExtensions = ['mp4', 'mov']
+
 export const validateFile = async (
 	file,
 	showToast = true,
@@ -752,6 +769,24 @@ export const validateFile = async (
 		)
 	} else if (fileType == 'zip' && extension != 'zip') {
 		return error(__('Only ZIP files are allowed.'))
+	} else if (
+		fileType == 'audio' &&
+		!audioUploadExtensions.includes(extension)
+	) {
+		return error(
+			__('Upload an audio file: {0}.').format(
+				audioUploadExtensions.join(', ')
+			)
+		)
+	} else if (
+		fileType === 'assignment-video' &&
+		!assignmentVideoExtensions.includes(extension)
+	) {
+		return error(
+			__('Upload a video file: {0}.').format(
+				assignmentVideoExtensions.join(', ')
+			)
+		)
 	} else if (
 		['image', 'video'].includes(fileType) &&
 		!file.type.startsWith(`${fileType}/`)
@@ -860,7 +895,20 @@ export const canCreateCourse = () => {
 // EditorJS/frappe-ui import chain. Re-exported here for existing callers.
 export { enablePlyr } from './plyr'
 
+// Enter and the Create button both reach this; a second call for the same name
+// while the first is in flight shares it instead of inserting a duplicate.
+const creatingCategories = new Map()
+
 export const createLMSCategory = (name) => {
+	if (creatingCategories.has(name)) return creatingCategories.get(name)
+	const creating = insertCategory(name).finally(() =>
+		creatingCategories.delete(name)
+	)
+	creatingCategories.set(name, creating)
+	return creating
+}
+
+const insertCategory = (name) => {
 	return call('frappe.client.insert', {
 		doc: {
 			doctype: 'LMS Category',
@@ -886,7 +934,7 @@ export const createLMSCategory = (name) => {
 // Takes the tab's slug, not its label, since renaming a label must not break
 // callers. Returns whether Settings actually opened, so a caller that closes
 // itself separately can stay put when it did not.
-export const openSettings = (slug, close = null) => {
+export const openSettings = (slug, close = null, field = null) => {
 	const settingsStore = useSettings()
 	if (!settingsStore.isSettingsMounted) {
 		toast.error(__('Settings is only available on a larger screen.'))
@@ -895,6 +943,7 @@ export const openSettings = (slug, close = null) => {
 	if (close) {
 		close()
 	}
+	settingsStore.focusField = field
 	pushSettingsHash(router, slug)
 	return true
 }
@@ -927,7 +976,7 @@ export const cleanError = (message) => {
 }
 
 export const getMetaInfo = (type, route, meta) => {
-	call('lms.lms.api.get_meta_info', {
+	return call('lms.lms.api.get_meta_info', {
 		type: type,
 		route: route,
 	}).then((data) => {
@@ -944,7 +993,7 @@ export const getMetaInfo = (type, route, meta) => {
 }
 
 export const updateMetaInfo = (type, route, meta) => {
-	call('lms.lms.api.update_meta_info', {
+	return call('lms.lms.api.update_meta_info', {
 		meta_type: type,
 		route: route,
 		meta_tags: [

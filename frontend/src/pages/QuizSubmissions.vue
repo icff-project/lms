@@ -9,10 +9,15 @@
 		:list-resource="submissions"
 		:has-next-page="submissions.hasNextPage"
 		:list-options="listOptions"
-		empty-name="Quiz Submissions"
+		:empty-name="__('Quiz Submissions')"
 		empty-icon="lucide-file-check"
+		:empty-title="emptyState?.title"
+		:empty-description="emptyState?.description"
 		@load-more="submissions.next()"
 	>
+		<template #actions>
+			<AssessmentAuthors doctype="LMS Quiz" :name="filters.quiz || null" />
+		</template>
 		<template #filters>
 			<Link
 				doctype="LMS Quiz"
@@ -49,13 +54,14 @@
 			>
 				{{ value }}
 			</div>
-			<div v-else>{{ value }}</div>
+			<div v-else class="truncate">{{ value }}</div>
 		</template>
 
 		<template #selection-actions="{ unselectAll, selections }">
 			<Button
 				variant="ghost"
 				:label="__('Delete')"
+				:loading="deleting"
 				@click="deleteSubmissions(selections, unselectAll)"
 			>
 				<template #prefix>
@@ -73,6 +79,7 @@ import { useRouter } from 'vue-router'
 import { sessionStore } from '@/stores/session'
 import Link from '@/components/Controls/Link.vue'
 import ListPage from '@/components/Layouts/pages/ListPage.vue'
+import AssessmentAuthors from '@/components/Assessment/AssessmentAuthors.vue'
 import { useBulkDeleteAction } from '@/utils/bulkDelete'
 import type { LMSQuizSubmission } from '@/types/lms/LMSQuizSubmission'
 import type {
@@ -104,7 +111,11 @@ const filters = ref<QuizSubmissionFilters>({ quiz: '', member: '', course: '' })
 setFiltersFromRoute()
 
 onMounted(() => {
-	if (!user.data?.is_instructor && !user.data?.is_moderator) {
+	if (
+		!user.data?.is_instructor &&
+		!user.data?.is_moderator &&
+		!user.data?.is_evaluator
+	) {
 		router.push({ name: 'Courses' })
 		return
 	}
@@ -168,18 +179,21 @@ watch(
 	{ deep: true }
 )
 
-const { run: deleteSubmissions } = useBulkDeleteAction('LMS Quiz Submission', {
-	onDeleted: () => {
-		submissions.reload()
-	},
-	success: () => __('Submissions deleted successfully'),
-	partial: ({ failed, total, error }) =>
-		__('{0} of {1} submissions could not be deleted: {2}').format(
-			failed,
-			total,
-			error
-		),
-})
+const { deleting, run: deleteSubmissions } = useBulkDeleteAction(
+	'LMS Quiz Submission',
+	{
+		onDeleted: () => {
+			submissions.reload()
+		},
+		success: () => __('Submissions deleted successfully'),
+		partial: ({ failed, total, error }) =>
+			__('{0} of {1} submissions could not be deleted: {2}').format(
+				failed,
+				total,
+				error
+			),
+	}
+)
 
 const listOptions: ListViewOptions = {
 	selectable: true,
@@ -223,6 +237,14 @@ const columns = computed<ListColumn[]>(() => [
 
 // A filter is not a place, so the trail never names the quiz in scope. The quiz
 // is already named by the filter control and by every row's Quiz column.
+// Only instructors and moderators reach this page.
+const emptyState = {
+	title: __('No quiz attempts yet'),
+	description: __(
+		'Each time a learner takes a quiz, their answers and score show up here.'
+	),
+}
+
 const breadcrumbs = computed<Breadcrumb[]>(() => [
 	{ label: __('Quizzes'), route: { name: 'Quizzes' } },
 	{ label: __('Submissions') },

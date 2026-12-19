@@ -23,6 +23,7 @@ from frappe.utils import add_to_date, convert_utc_to_system_timezone, get_dateti
 
 from lms.lms.doctype.lms_quiz.lms_quiz import (
 	MAX_VIOLATION_EVENTS,
+	VIOLATION_EVENT_TYPES,
 	_normalise_violation_events,
 	_save_violation_events,
 	get_quiz_violation_logs,
@@ -75,6 +76,23 @@ def _make_quiz(question, title=None):
 	quiz.append("questions", {"question": question.name, "marks": 5})
 	quiz.save(ignore_permissions=True)
 	return quiz
+
+
+def _make_user(email, roles, user_type="Website User"):
+	if not frappe.db.exists("User", email):
+		user = frappe.new_doc("User")
+		user.update(
+			{
+				"email": email,
+				"first_name": email.split("@")[0],
+				"user_type": user_type,
+				"send_welcome_email": 0,
+			}
+		)
+		for role in roles:
+			user.append("roles", {"role": role})
+		user.insert(ignore_permissions=True)
+	return email
 
 
 def _make_submission(quiz_name, member="Administrator"):
@@ -223,8 +241,15 @@ class TestViolationEventNormalization(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			_normalise_violation_events(json.dumps({"eventType": "tab_switch"}))
 
-	def test_all_five_valid_event_types_are_accepted(self):
-		valid_types = ["tab_switch", "no_face", "multiple_faces", "focus_loss", "camera_disconnect"]
+	def test_every_valid_event_type_is_accepted(self):
+		valid_types = [
+			"tab_switch",
+			"no_face",
+			"multiple_faces",
+			"focus_loss",
+			"camera_disconnect",
+			"fullscreen_exit",
+		]
 		events = _normalise(
 			*[
 				{"eventType": t, "severity": "violation", "timestamp": "2026-01-01T00:00:00Z"}
@@ -251,6 +276,12 @@ class TestSaveViolationEventsDB(IntegrationTestCase):
 
 	def setUp(self):
 		frappe.db.delete("LMS Quiz Violation Log", {"quiz_submission": self.submission.name})
+
+	def test_the_log_lists_every_event_type_the_server_accepts(self):
+		"""Rows are written without document validation, so a type missing from the options is
+		stored, but the row cannot be saved again from Desk."""
+		options = frappe.get_meta("LMS Quiz Violation Log").get_field("event_type").options.split("\n")
+		self.assertCountEqual(options, VIOLATION_EVENT_TYPES)
 
 	def test_timestamp_stored_in_site_timezone(self):
 		_save_violation_events(
@@ -638,3 +669,31 @@ class TestIsOpenEndedSubmission(IntegrationTestCase):
 
 	def test_nonexistent_submission_returns_false(self):
 		self.assertFalse(is_open_ended_submission("does-not-exist-xyz"))
+
+
+class TestIsOpenEndedSubmissionAccess(IntegrationTestCase):
+	"""Only the submission's owner, or someone who may read it, learns about its quiz."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		cls.owner = _make_user("open-ended-owner@example.com", ["LMS Student"])
+		cls.other = _make_user("open-ended-other@example.com", ["LMS Student"])
+		cls.moderator = _make_user("open-ended-moderator@example.com", ["Moderator"], "System User")
+		cls.submission = _make_submission(_make_quiz(_make_question()).name, member=cls.owner)
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+
+	def test_owner_gets_the_answer(self):
+		frappe.set_user(self.owner)
+		self.assertIs(is_open_ended_submission(self.submission.name), False)
+
+	def test_another_student_is_refused(self):
+		frappe.set_user(self.other)
+		with self.assertRaises(frappe.PermissionError):
+			is_open_ended_submission(self.submission.name)
+
+	def test_moderator_reviewing_submissions_gets_the_answer(self):
+		frappe.set_user(self.moderator)
+		self.assertIs(is_open_ended_submission(self.submission.name), False)

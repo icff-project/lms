@@ -13,6 +13,7 @@ from frappe import _
 from frappe.utils import escape_html, get_files_path, validate_email_address
 from frappe.utils.file_manager import is_safe_path
 
+from lms.lms.pricing import PRICE_FIELDS
 from lms.lms.utils import create_user as create_lms_user
 from lms.lms.utils import get_editorjs_blocks, has_moderator_role
 
@@ -609,7 +610,7 @@ def sanitize_string(
 
 def validate_user_email(user):
 	if not user.get("email") or not validate_email_address(user["email"]):
-		frappe.throw(f"Invalid email for user creation: {user.get('email')}")
+		frappe.throw(_("Invalid email for user creation: {0}").format(user.get("email")))
 
 
 def get_user_names(user):
@@ -668,6 +669,7 @@ def get_course_fields():
 		"image",
 		"video_link",
 		"card_gradient",
+		"icon",
 		"short_introduction",
 		"description",
 		"published",
@@ -683,8 +685,9 @@ def get_course_fields():
 		"paid_certificate",
 		"course_price",
 		"currency",
-		"amount_usd",
+		"enable_country_prices",
 		"enable_certification",
+		"evaluation",
 	]
 
 
@@ -692,6 +695,11 @@ def add_data_to_course(course_doc, course_data):
 	for field in get_course_fields():
 		if field in course_data:
 			course_doc.set(field, course_data[field])
+	# An export from before evaluation was its own switch sold only evaluated certificates.
+	if course_data.get("paid_certificate") and "evaluation" not in course_data:
+		course_doc.update({"enable_certification": 1, "evaluation": 1})
+	for row in course_data.get("prices") or []:
+		course_doc.append("prices", {field: row.get(field) for field in PRICE_FIELDS})
 
 
 def add_instructors_to_course(course_doc, course_data):
@@ -796,7 +804,7 @@ def replace_assessment_names(zip_file, content):
 	except (TypeError, ValueError):
 		return content
 	if not isinstance(content, dict):
-		return json.dumps(content)
+		return json.dumps(content, ensure_ascii=False)
 	for block in content.get("blocks") or []:
 		# Raw iteration (this mutates data in place and re-dumps, so it can't go through
 		# get_editorjs_blocks); guard the same shape the helper does.
@@ -811,7 +819,7 @@ def replace_assessment_names(zip_file, content):
 			current_assessment_name = frappe.db.get_value(doctype, {"title": assessment_title}, "name")
 			if current_assessment_name:
 				data[data_field] = current_assessment_name
-	return json.dumps(content)
+	return json.dumps(content, ensure_ascii=False)
 
 
 def replace_assets(content):

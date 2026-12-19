@@ -1,19 +1,48 @@
 <template>
 	<ListPage
 		:breadcrumbs="breadcrumbs"
-		:title="__('{0} {1} Jobs').format(jobCount.data ?? 0, activeTab)"
 		:rows="jobs.data || []"
 		:total-count="jobCount.data ?? 0"
 		:loading="jobs.list.loading"
 		:has-next-page="jobs.hasNextPage"
 		v-model:page-length="pageLength"
-		empty-name="Job Openings"
+		:empty-name="__('Job Openings')"
 		empty-icon="lucide-briefcase"
+		:empty-title="emptyState?.title"
+		:empty-description="emptyState?.description"
 		:search-query="searchQuery"
 		:filtered="Boolean(country || jobType?.trim() || workMode?.trim())"
 		@load-more="jobs.next()"
 		@clear-filters="clearFilters"
 	>
+		<template #name>
+			<SkeletonText
+				v-if="jobCount.data == null"
+				text=""
+				width="w-28"
+				class="w-28 motion-safe:animate-pulse"
+				aria-hidden="true"
+				data-testid="count-skeleton"
+			/>
+			<template v-else>
+				{{
+					activeTab === 'Open'
+						? __('{0} Open Jobs').format(jobCount.data)
+						: __('{0} Closed Jobs').format(jobCount.data)
+				}}
+			</template>
+		</template>
+
+		<template v-if="emptyState" #empty-actions>
+			<EmptyStateActions
+				list="jobs"
+				:tab="activeTab"
+				:create-label="__('New Job')"
+				:route="{ name: 'JobForm', params: { jobName: 'new' } }"
+				docs="https://docs.frappe.io/learning/job-listing/create-a-job-listing"
+			/>
+		</template>
+
 		<template #actions>
 			<Button
 				v-if="
@@ -74,6 +103,10 @@
 			/>
 		</template>
 
+		<template #card-skeleton>
+			<CardSkeleton footer />
+		</template>
+
 		<template #card="{ row }">
 			<router-link
 				:to="{
@@ -100,9 +133,12 @@ import { sessionStore } from '@/stores/session'
 import { useSettings } from '@/stores/settings'
 import { inject, computed, ref, onMounted, watch } from 'vue'
 import JobCard from '@/components/JobCard.vue'
+import CardSkeleton from '@/components/Skeletons/CardSkeleton.vue'
+import SkeletonText from '@/components/Skeletons/SkeletonText.vue'
 import Link from '@/components/Controls/Link.vue'
 import Select from '@/components/Controls/Select.vue'
 import ListPage from '@/components/Layouts/pages/ListPage.vue'
+import EmptyStateActions from '@/components/EmptyStateActions.vue'
 
 const user = inject('$user')
 const jobType = ref(null)
@@ -199,6 +235,7 @@ const updateJobs = () => {
 	updateFilters()
 	jobs.update({
 		filters: filters.value,
+		start: 0,
 		orFilters: orFilters.value,
 	})
 	jobs.reload()
@@ -257,6 +294,31 @@ watch(activeTab, () => {
 // watcher, so clearing both in the same tick reloads once.
 watch([country, searchQuery], () => {
 	updateJobs()
+})
+
+// What lands in this list and how to start it, for the person who would fill it;
+// learners keep the default wording.
+const emptyState = computed(() => {
+	if (!(user.data?.name && settings.data?.allow_job_posting && !readOnlyMode))
+		return null
+	switch (activeTab.value) {
+		case 'Open':
+			return {
+				title: __('Post a job'),
+				description: __(
+					'Share openings with the people who learn on your site, from internships to full-time roles.'
+				),
+			}
+		case 'Closed':
+			return {
+				title: __('No closed jobs'),
+				description: __(
+					'Jobs you close move here, so you keep a record of past openings.'
+				),
+			}
+		default:
+			return null
+	}
 })
 
 const tabs = computed(() => {

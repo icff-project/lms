@@ -1,7 +1,7 @@
 <template>
 	<ListPage
 		:breadcrumbs="breadcrumbs"
-		:title="__(config.title)"
+		:title="config.title"
 		layout="list"
 		:columns="config.columns"
 		:rows="submissions.data || []"
@@ -12,16 +12,24 @@
 		v-model:page-length="pageLength"
 		:empty-name="config.emptyName"
 		:empty-icon="config.emptyIcon"
+		:empty-title="config.emptyTitle"
+		:empty-description="config.emptyDescription"
 		@load-more="submissions.next()"
 	>
+		<template v-if="config.scopeCrumb" #actions>
+			<AssessmentAuthors
+				:doctype="config.scopeCrumb.doctype"
+				:name="scopeValue || null"
+			/>
+		</template>
 		<template #filters>
 			<template v-for="field in config.filters" :key="field.key">
 				<Link
 					v-if="field.doctype"
 					:doctype="field.doctype"
 					:modelValue="filterValue(field.key)"
-					:placeholder="__(field.placeholder)"
-					:aria-label="__(field.placeholder)"
+					:placeholder="field.placeholder"
+					:aria-label="field.placeholder"
 					:readonly="isLocked(field.key)"
 					@update:modelValue="(value: string) => setFilter(field.key, value)"
 				/>
@@ -29,8 +37,8 @@
 					v-else
 					:modelValue="filterValue(field.key)"
 					:options="field.options"
-					:placeholder="__(field.placeholder)"
-					:aria-label="__(field.placeholder)"
+					:placeholder="field.placeholder"
+					:aria-label="field.placeholder"
 					@update:modelValue="
 						(value?: SelectOptionValue) =>
 							setFilter(field.key, (value as string) ?? '')
@@ -82,6 +90,7 @@ import { sessionStore } from '@/stores/session'
 import Link from '@/components/Controls/Link.vue'
 import Select from '@/components/Controls/Select.vue'
 import ListPage from '@/components/Layouts/pages/ListPage.vue'
+import AssessmentAuthors from '@/components/Assessment/AssessmentAuthors.vue'
 import type { Breadcrumb, ListViewOptions, SubmissionsConfig } from '@/types'
 
 const props = withDefaults(
@@ -323,12 +332,12 @@ const breadcrumbs = computed<Breadcrumb[]>(() => {
 			route: scope.route(scopeValue.value),
 		})
 	}
-	crumbs.push({ label: __(props.config.title) })
+	crumbs.push({ label: props.config.title })
 	return crumbs
 })
 
 usePageMeta(() => ({
-	title: __(props.config.pageTitle),
+	title: props.config.pageTitle,
 	icon: brand.favicon,
 }))
 </script>

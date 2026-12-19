@@ -10,10 +10,35 @@
 		:loading="assignments.list.loading"
 		:has-next-page="assignments.hasNextPage"
 		v-model:page-length="pageLength"
-		empty-name="Assignments"
+		:empty-name="__('Assignments')"
 		empty-icon="lucide-clipboard-list"
+		:empty-title="emptyState?.title"
+		:empty-description="emptyState?.description"
 		@load-more="assignments.next()"
 	>
+		<template #name>
+			<SkeletonText
+				v-if="totalAssignments.data == null"
+				text=""
+				width="w-32"
+				class="w-32 motion-safe:animate-pulse"
+				aria-hidden="true"
+				data-testid="count-skeleton"
+			/>
+			<template v-else>{{
+				__('{0} Assignments').format(totalAssignments.data)
+			}}</template>
+		</template>
+
+		<template v-if="emptyState" #empty-actions>
+			<EmptyStateActions
+				list="assignments"
+				:create-label="__('New Assignment')"
+				docs="https://docs.frappe.io/learning/assignments"
+				@create="openAssignmentForm('new')"
+			/>
+		</template>
+
 		<template #actions>
 			<HeaderButton
 				:route="{ name: 'AssignmentSubmissions' }"
@@ -55,6 +80,7 @@
 			<div v-if="column.key == 'modified'" class="text-sm text-ink-gray-6">
 				{{ value }}
 			</div>
+			<div v-else-if="column.key == 'type'">{{ __(value) }}</div>
 			<div v-else>{{ value }}</div>
 		</template>
 
@@ -62,7 +88,8 @@
 			<Button
 				variant="ghost"
 				:label="__('Delete')"
-				@click="deleteAssignment(selections, unselectAll)"
+				:loading="deleting"
+				@click="deleteAssignments(selections, unselectAll)"
 			>
 				<template #icon>
 					<span class="lucide-trash-2 size-4" aria-hidden="true" />
@@ -83,12 +110,15 @@ import {
 	usePageMeta,
 } from 'frappe-ui'
 import ListPage from '@/components/Layouts/pages/ListPage.vue'
+import SkeletonText from '@/components/Skeletons/SkeletonText.vue'
+import EmptyStateActions from '@/components/EmptyStateActions.vue'
 import HeaderButton from '@/components/HeaderButton.vue'
 import Select from '@/components/Controls/Select.vue'
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { sessionStore } from '../stores/session'
 import { openFormRoute } from '@/composables/useFormRoute'
+import { useBulkDeleteAction } from '@/utils/bulkDelete'
 
 const user = inject('$user')
 const dayjs = inject('$dayjs')
@@ -96,6 +126,18 @@ const titleFilter = ref('')
 const typeFilter = ref('')
 const { brand } = sessionStore()
 const router = useRouter()
+// What lands in this list and how to start it, for the person who would fill it;
+// learners keep the default wording.
+const emptyState = computed(() => {
+	if (readOnlyMode) return null
+	return {
+		title: __('Create your first assignment'),
+		description: __(
+			'Ask learners to upload a file, write an answer or share a link, then grade their work.'
+		),
+	}
+})
+
 const readOnlyMode = window.read_only_mode
 
 onMounted(() => {
@@ -238,7 +280,7 @@ const assignmentColumns = computed(() => {
 })
 
 const assignmentTypes = computed(() => {
-	let types = [' ', 'Document', 'Image', 'PDF', 'URL', 'Text']
+	let types = [' ', 'Document', 'Image', 'PDF', 'Audio', 'URL', 'Text']
 	return types.map((type) => {
 		return {
 			label: __(type),
@@ -247,13 +289,28 @@ const assignmentTypes = computed(() => {
 	})
 })
 
-const deleteAssignment = (selections, unselectAll) => {
-	Array.from(selections).forEach(async (assignmentName) => {
-		await assignments.delete.submit(assignmentName)
-	})
-	unselectAll()
-	toast.success(__('Assignments deleted successfully'))
-}
+const { deleting, run: deleteAssignments } = useBulkDeleteAction(
+	'LMS Assignment',
+	{
+		onDeleted: () => {
+			assignments.reload()
+			totalAssignments.reload()
+		},
+		success: (deleted) =>
+			deleted === 1
+				? __('Assignment deleted successfully')
+				: __('{0} assignments deleted successfully').format(deleted),
+		allFailed: ({ total, error }) =>
+			(total === 1
+				? __('Error deleting assignment: {0}')
+				: __('Error deleting assignments: {0}')
+			).format(error),
+		partial: ({ deleted, total, error }) =>
+			__(
+				'{0} of {1} assignments deleted; the rest remain selected: {2}'
+			).format(deleted, total, error),
+	}
+)
 
 const breadcrumbs = computed(() => [
 	{

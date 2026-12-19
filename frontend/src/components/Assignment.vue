@@ -2,10 +2,10 @@
 	<div v-if="assignment.data" ref="root" :class="rootClass">
 		<div v-if="showTitle" class="mb-4 text-lg-semibold text-ink-gray-9">
 			<div v-if="currentSubmission === 'new'">
-				{{ __('Submission by') }} {{ user.data?.full_name }}
+				{{ __('Submission by {0}').format(user.data?.full_name ?? '') }}
 			</div>
 			<div v-else>
-				{{ __('Submission by') }} {{ submissionDoc?.member_name }}
+				{{ __('Submission by {0}').format(submissionDoc?.member_name ?? '') }}
 			</div>
 		</div>
 		<AssessmentCard>
@@ -35,7 +35,7 @@
 			</AssessmentCardHeader>
 
 			<div
-				class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]"
+				class="grid grid-cols-1 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]"
 			>
 				<div
 					class="min-w-0 space-y-2 border-b border-outline-gray-1 p-3.5 md:border-b-0 md:border-e"
@@ -60,7 +60,7 @@
 							:theme="statusTheme"
 							size="sm"
 						>
-							{{ submissionDoc?.status }}
+							{{ __(submissionDoc?.status) }}
 						</Badge>
 					</div>
 
@@ -71,33 +71,41 @@
 							:title="scheduleMessage"
 						/>
 						<template v-if="showUploader()">
-							<div
-								v-if="attachment"
-								data-testid="assignment-attachment"
-								class="flex h-9 items-center gap-x-2 rounded-4 border border-outline-gray-2 px-2.5"
-							>
-								<span
-									class="lucide-file-text size-4 shrink-0 text-ink-gray-6"
+							<template v-if="attachment">
+								<div
+									data-testid="assignment-attachment"
+									class="flex h-9 items-center gap-x-2 rounded-4 border border-outline-gray-2 px-2.5"
+								>
+									<span
+										class="lucide-file-text size-4 shrink-0 text-ink-gray-6"
+									/>
+									<a
+										:href="safeUrl(attachment)"
+										v-external
+										class="min-w-0 flex-1 truncate text-base text-ink-gray-8 !no-underline"
+									>
+										{{ attachment.split('/').pop() }}
+									</a>
+									<Button
+										v-if="canModifyAssignment"
+										variant="ghost"
+										size="sm"
+										:aria-label="__('Remove submission')"
+										@click="removeSubmission()"
+									>
+										<template #icon>
+											<span class="lucide-x size-4" />
+										</template>
+									</Button>
+								</div>
+								<!-- An evaluator listens here instead of downloading the file. -->
+								<AudioBlock
+									v-if="assignment.data.type == 'Audio'"
+									:key="attachment"
+									data-testid="assignment-audio"
+									:file="attachment"
 								/>
-								<a
-									:href="safeUrl(attachment)"
-									v-external
-									class="min-w-0 flex-1 truncate text-base text-ink-gray-8 !no-underline"
-								>
-									{{ attachment.split('/').pop() }}
-								</a>
-								<Button
-									v-if="canModifyAssignment"
-									variant="ghost"
-									size="sm"
-									:aria-label="__('Remove submission')"
-									@click="removeSubmission()"
-								>
-									<template #icon>
-										<span class="lucide-x size-4" />
-									</template>
-								</Button>
-							</div>
+							</template>
 							<AssignmentUploadPrompt
 								v-else-if="canModifyAssignment"
 								:type="assignment.data.type"
@@ -109,14 +117,16 @@
 										(file) =>
 											validateFile(
 												file,
-												true,
-												(assignment.data?.type ?? '').toLowerCase()
+												false,
+												assignment.data?.type === 'Video'
+													? 'assignment-video'
+													: (assignment.data?.type ?? '').toLowerCase()
 											)
 									"
 									@success="(file) => saveSubmission(file)"
 								>
 									<template
-										#default="{ uploading, progress, openFileSelector }"
+										#default="{ uploading, progress, openFileSelector, error }"
 									>
 										<Button
 											variant="outline"
@@ -130,6 +140,7 @@
 													: __('Upload File')
 											}}
 										</Button>
+										<ErrorMessage :message="error ?? undefined" class="mt-2" />
 									</template>
 								</FileUploader>
 							</AssignmentUploadPrompt>
@@ -254,7 +265,9 @@
 		<AssessmentCardHeader icon="lucide-notebook-pen" :title="__('Assignment')">
 			<Skeleton class="h-7 w-16 rounded-4" />
 		</AssessmentCardHeader>
-		<div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
+		<div
+			class="grid grid-cols-1 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]"
+		>
 			<div
 				class="space-y-2.5 border-b border-outline-gray-1 p-3.5 md:border-b-0 md:border-e"
 			>
@@ -285,6 +298,7 @@ import {
 	call,
 	createResource,
 	createDocumentResource,
+	ErrorMessage,
 	FileUploader,
 	FormControl,
 	Skeleton,
@@ -303,9 +317,11 @@ import {
 	useKeyboardShortcuts,
 } from '@/composables/useKeyboardShortcuts'
 import router from '@/router'
-import { validateFile } from '@/utils'
+import { assignmentVideoExtensions, validateFile } from '@/utils'
 import RichTextEditor from '@/components/RichTextEditor.vue'
 import { safeUrl } from '@/utils/safeUrl'
+import { audioUploadExtensions } from '@/utils/audio'
+import AudioBlock from '@/components/AudioBlock.vue'
 import { useAssessmentSchedule } from '@/composables/useAssessmentSchedule'
 import type { ScheduledAssessment } from '@/composables/useAssessmentSchedule'
 import { markLessonProgress } from '@/utils/markLessonProgress'
@@ -316,7 +332,7 @@ type SubmissionStatus = 'Not Graded' | 'Pass' | 'Fail'
 interface AssignmentDetails extends ScheduledAssessment {
 	title: string
 	question: string
-	type: 'Document' | 'PDF' | 'URL' | 'Image' | 'Text'
+	type: 'Document' | 'PDF' | 'URL' | 'Image' | 'Text' | 'Audio' | 'Video'
 }
 
 interface SubmissionDoc {
@@ -539,6 +555,10 @@ const getType = (): string[] | undefined => {
 		]
 	} else if (type == 'PDF') {
 		return ['.pdf']
+	} else if (type == 'Audio') {
+		return audioUploadExtensions.map((extension) => `.${extension}`)
+	} else if (type == 'Video') {
+		return assignmentVideoExtensions.map((extension) => `.${extension}`)
 	}
 }
 
@@ -590,9 +610,9 @@ const saveLabel = computed(() =>
 
 const submissionStatusOptions = computed(() => {
 	return [
-		{ label: 'Not Graded', value: 'Not Graded' },
-		{ label: 'Pass', value: 'Pass' },
-		{ label: 'Fail', value: 'Fail' },
+		{ label: __('Not Graded'), value: 'Not Graded' },
+		{ label: __('Pass'), value: 'Pass' },
+		{ label: __('Fail'), value: 'Fail' },
 	]
 })
 
@@ -609,6 +629,8 @@ const statusTheme = computed(() => {
 })
 
 const showUploader = (): boolean => {
-	return ['PDF', 'Image', 'Document'].includes(assignment.data?.type ?? '')
+	return ['PDF', 'Image', 'Document', 'Audio', 'Video'].includes(
+		assignment.data?.type ?? ''
+	)
 }
 </script>

@@ -1,5 +1,5 @@
 <template>
-	<PageHeader :breadcrumbs="breadcrumbs" :loading="quizDetails.loading">
+	<PageHeader :breadcrumbs="breadcrumbs" :loading="isQuizPending">
 		<template #actions>
 			<template v-if="!readOnlyMode">
 				<Badge
@@ -42,15 +42,11 @@
 		</template>
 	</PageHeader>
 	<h1 class="sr-only">{{ pageTitle }}</h1>
-	<div
-		v-if="quizDetails.loading && !quizDetails.doc"
-		class="flex items-center justify-center py-20"
-	>
-		<LoadingIndicator class="size-5 text-ink-gray-5" />
-	</div>
+	<span class="sr-only" role="status">{{ loadingAnnouncement }}</span>
+	<SkeletonLoader v-if="isQuizPending" variant="form" class="flex-1" />
 	<div
 		v-else-if="doc"
-		class="grid flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-[7fr,3fr]"
+		class="grid flex-1 grid-cols-1 lg:min-h-0 @4xl:grid-cols-[7fr,3fr]"
 	>
 		<div class="flex min-h-0 flex-col overflow-y-auto px-5 py-5">
 			<div v-if="previewing" data-testid="quiz-preview" class="w-full">
@@ -66,11 +62,11 @@
 				</p>
 				<div
 					v-if="!locked"
-					class="mb-5 flex items-center gap-3"
+					class="mb-5 flex flex-wrap items-center gap-3"
 					data-testid="question-toolbar"
 				>
 					<FormControl
-						class="flex-1"
+						class="min-w-48 flex-1"
 						type="text"
 						:disabled="isNew"
 						v-model="searchQuery"
@@ -106,20 +102,19 @@
 				<EmptyStateLayout
 					v-if="isNew"
 					data-testid="quiz-unnamed-state"
-					class="flex-1"
 					name="Quiz"
 					icon="lucide-pencil-line"
 					:title="__('Name the quiz first')"
 					:description="
 						__(
-							'Fill in the title on the right. The quiz is created then, and questions can go in.'
+							'Fill in the title under Details. The quiz is created then, and questions can go in.'
 						)
 					"
 				/>
 
 				<Alert
 					v-else-if="showOpenEndedNotice"
-					class="mb-5"
+					class="manual-grading-alert mb-5"
 					theme="amber"
 					dismissible
 					:title="__('Manual grading')"
@@ -152,7 +147,6 @@
 
 				<EmptyStateLayout
 					v-if="!isNew && !questions.length && !draft"
-					class="flex-1"
 					name="Questions"
 					icon="lucide-circle-dot"
 					:title="__('No questions yet')"
@@ -326,6 +320,16 @@
 						variant="outline"
 					/>
 					<BooleanSwitch
+						v-model="doc.enforce_fullscreen"
+						size="sm"
+						:label="__('Enforce Full Screen')"
+						:description="
+							__(
+								'Require full screen on the quiz page, not inside lessons or videos.'
+							)
+						"
+					/>
+					<BooleanSwitch
 						v-model="doc.enable_proctoring"
 						size="sm"
 						:label="__('Enable Proctoring')"
@@ -393,7 +397,6 @@ import {
 	toast,
 	createDocumentResource,
 	Badge,
-	LoadingIndicator,
 } from 'frappe-ui'
 import BooleanSwitch from '@/components/Controls/BooleanSwitch.vue'
 import HeaderButton from '@/components/HeaderButton.vue'
@@ -403,6 +406,8 @@ import { toDatetimeLocal, fromDatetimeLocal } from '@/utils/schedule'
 import Draggable from 'vuedraggable'
 import QuestionCard from '@/components/Quiz/QuestionCard.vue'
 import QuestionBankPanel from '@/components/Quiz/QuestionBankPanel.vue'
+import SkeletonLoader from '@/components/SkeletonLoader.vue'
+import { useLoadingAnnouncement } from '@/utils/a11y'
 import Quiz from '@/components/Quiz.vue'
 import {
 	allowedUiTypesFor,
@@ -496,7 +501,7 @@ const deleteQuiz = () => {
 				theme: 'red',
 				variant: 'solid',
 				onClick({ close }) {
-					quizDetails.value.delete
+					return quizDetails.value.delete
 						.submit()
 						.then(() => {
 							toast.success(__('Quiz deleted successfully'))
@@ -505,7 +510,7 @@ const deleteQuiz = () => {
 						.catch((err) => {
 							toast.error(err.messages?.[0] || __('Could not delete the quiz'))
 						})
-					close()
+						.finally(close)
 				},
 			},
 		],
@@ -931,6 +936,16 @@ const openQuiz = (quizID) =>
 const quizResource = shallowRef(openQuiz(props.quizID))
 const quizDetails = computed(() => quizResource.value ?? standInQuiz)
 
+// A document resource reports its fetch on `get`; it has no `loading` of its own.
+const isQuizPending = computed(() =>
+	Boolean(quizResource.value?.get.loading && !quizResource.value.doc)
+)
+
+const loadingAnnouncement = useLoadingAnnouncement(
+	() => isQuizPending.value,
+	() => (quizDetails.value.doc ? __('Quiz loaded') : '')
+)
+
 // /quizzes/new and /quizzes/:quizID resolve to the same component and
 // <router-view> has no key, so vue patches this page instead of remounting.
 // setup() does not rerun, so the resource follows the param.
@@ -967,14 +982,16 @@ watch(hasOpenEnded, (present) => {
 watch(
 	() => quizDetails.value.doc?.enable_proctoring,
 	(enabled) => {
-		if (enabled && !quizDetails.value.doc.max_violations) {
-			quizDetails.value.doc.max_violations = 3
+		if (enabled) {
+			if (!quizDetails.value.doc.max_violations) {
+				quizDetails.value.doc.max_violations = 3
+			}
 		}
 	}
 )
 
 // Resolves to whether the quiz reached the server, which is what lets autosave re-arm.
-let saveInFlight = false
+let saveInFlight = null
 
 // One id for every save failure, so a quiz the server keeps rejecting says so once
 // rather than stacking a toast per attempt. A save that lands clears it.
@@ -983,11 +1000,11 @@ const SAVE_FAILED_TOAST = 'quiz-save-failed'
 const submitQuiz = ({ notify = true } = {}) => {
 	// Nothing to save once the quiz is deleted, and no side effect may re-insert it.
 	if (!quizDetails.value.doc) return Promise.resolve(false)
+	if (saveInFlight) return saveInFlight
 	if (!canSave.value) return Promise.resolve(false)
 	validateTitle()
 	let saved = false
-	saveInFlight = true
-	return submitResource(
+	saveInFlight = submitResource(
 		quizDetails.value.setValue,
 		{
 			...quizDetails.value.doc,
@@ -1009,9 +1026,9 @@ const submitQuiz = ({ notify = true } = {}) => {
 				// The server message is the actionable half, so the warning wraps around it.
 				// It stays up until dismissed, because nobody is watching an autosave fail.
 				toast.error(
-					__(
-						'{0} Your changes are not saved. Do not close this tab until they are.'
-					).format(err.messages?.[0] || err),
+					__('{0} Your changes are not saved.').format(
+						err.messages?.[0] || err
+					),
 					{ id: SAVE_FAILED_TOAST, duration: Infinity }
 				)
 			},
@@ -1019,10 +1036,11 @@ const submitQuiz = ({ notify = true } = {}) => {
 	)
 		.then(() => saved)
 		.finally(() => {
-			saveInFlight = false
+			saveInFlight = null
 			// The doc is already replaced, so nothing is left to unmount these cards.
 			flushPendingCardOpens()
 		})
+	return saveInFlight
 }
 
 // One gate, canSave, because replacing the doc under an open card is the thing to avoid.
@@ -1109,3 +1127,11 @@ usePageMeta(() => {
 	}
 })
 </script>
+
+<style scoped>
+.manual-grading-alert > :deep([data-slot='dismiss']) {
+	top: 0.625rem;
+	right: auto;
+	inset-inline-end: 0.625rem;
+}
+</style>

@@ -8,7 +8,9 @@
 				@click="showTopics = true"
 			>
 				<template #icon>
-					<span class="lucide-chevron-left size-5 text-ink-gray-7" />
+					<span
+						class="lucide-chevron-left size-5 text-ink-gray-7 rtl:rotate-180"
+					/>
 				</template>
 			</Button>
 			<span class="text-lg-semibold ms-2 text-ink-gray-9">
@@ -20,6 +22,28 @@
 			class="hidden md:block text-lg-semibold mb-5 text-ink-gray-9"
 		>
 			{{ topic.title }}
+		</div>
+
+		<div
+			v-if="singleThread && replies.data && !replies.data.length"
+			class="mb-5 flex items-start gap-3 rounded-5 bg-surface-gray-1 p-4"
+		>
+			<span
+				class="lucide-message-circle size-5 shrink-0 text-ink-gray-5"
+				aria-hidden="true"
+			/>
+			<div class="space-y-0.5">
+				<div class="text-base-medium text-ink-gray-8">
+					{{ __('Start the conversation') }}
+				</div>
+				<div class="text-p-sm text-ink-gray-6">
+					{{
+						__(
+							'Ask a question or share something useful. Everyone in this batch can read and reply here.'
+						)
+					}}
+				</div>
+			</div>
 		</div>
 
 		<ul class="list-none">
@@ -106,7 +130,7 @@
 		/>
 		<div v-if="!readOnlyMode" class="flex justify-between mt-2">
 			<span> </span>
-			<Button @click="postReply()">
+			<Button :loading="newReplyResource.loading" @click="postReply()">
 				<span>
 					{{ __('Post') }}
 				</span>
@@ -121,6 +145,7 @@ import UserAvatar from '@/components/UserAvatar.vue'
 import { ref, inject, onMounted, onUnmounted } from 'vue'
 import { useTelemetry } from '@framework/ui/telemetry/index'
 import RichTextEditor from '@/components/RichTextEditor.vue'
+import { submitResource } from '@/utils/resource'
 
 const showTopics = defineModel('showTopics')
 const newReply = ref('')
@@ -140,6 +165,14 @@ const props = defineProps({
 	singleThread: {
 		type: Boolean,
 		default: false,
+	},
+	doctype: {
+		type: String,
+		required: true,
+	},
+	docname: {
+		type: String,
+		required: true,
 	},
 })
 
@@ -173,12 +206,13 @@ const fetchMentionUsers = () => {
 	renderEditor.value = true
 	if (user.data?.is_student) return
 	allUsers.reload(
-		{},
+		{ doctype: props.doctype, docname: props.docname },
 		{
 			onSuccess(data) {
+				// The username is the stored id; the list and the mention show the name.
 				mentionUsers.value = Object.values(data).map((user) => {
 					return {
-						value: user.name,
+						value: user.username,
 						label: user.full_name,
 					}
 				})
@@ -187,27 +221,35 @@ const fetchMentionUsers = () => {
 	)
 }
 
+const newReplyResource = createResource({ url: 'frappe.client.insert' })
+
 const postReply = () => {
+	if (newReplyResource.loading) return
 	if (!newReply.value) {
 		toast.error(__('Reply cannot be empty.'))
 		return
 	}
-	call('frappe.client.insert', {
-		doc: {
-			doctype: 'Discussion Reply',
-			reply: newReply.value,
-			topic: props.topic.name,
+	submitResource(
+		newReplyResource,
+		{
+			doc: {
+				doctype: 'Discussion Reply',
+				reply: newReply.value,
+				topic: props.topic.name,
+			},
 		},
-	})
-		.then((data) => {
-			newReply.value = ''
-			replies.reload()
-			capture('discussion_reply_created')
-		})
-		.catch((err) => {
-			toast.error(err.messages?.[0] || err)
-			console.error(err)
-		})
+		{
+			onSuccess() {
+				newReply.value = ''
+				replies.reload()
+				capture('discussion_reply_created')
+			},
+			onError(err) {
+				toast.error(err.messages?.[0] || err)
+				console.error(err)
+			},
+		}
+	)
 }
 
 const postEdited = (reply) => {

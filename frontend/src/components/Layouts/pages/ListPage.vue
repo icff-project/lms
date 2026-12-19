@@ -29,16 +29,27 @@
 
 		<span class="sr-only" role="status">{{ loadingAnnouncement }}</span>
 
+		<slot name="toolbar" />
+
+		<div
+			v-if="
+				loading && !rows.length && layout === 'grid' && $slots['card-skeleton']
+			"
+			class="px-5 pb-5"
+			data-testid="card-skeletons"
+		>
+			<div class="grid gap-5" :class="gridClass">
+				<slot v-for="i in 8" :key="i" name="card-skeleton" />
+			</div>
+		</div>
 		<SkeletonLoader
-			v-if="loading && !rows.length"
+			v-else-if="loading && !rows.length"
 			:variant="skeletonVariant"
 			:count="8"
 			class="px-5 pb-5"
 		/>
 		<div v-else-if="rows.length && layout === 'grid'" class="px-5 pb-5">
-			<div
-				class="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4"
-			>
+			<div class="grid gap-5" :class="gridClass">
 				<slot
 					v-for="row in rows"
 					:key="String(row[rowKey])"
@@ -67,19 +78,22 @@
 				<slot name="selection-actions" v-bind="bannerProps" />
 			</template>
 		</ResponsiveListView>
-		<div v-else class="flex-1">
-			<EmptyStateLayout
-				:name="emptyName"
-				:icon="emptyIcon"
-				:description="emptyStateDescription"
-			>
-				<Button
-					v-if="isFiltered"
-					:label="__('Clear filters')"
-					@click="clearFilters"
-				/>
-			</EmptyStateLayout>
-		</div>
+		<EmptyStateLayout
+			v-else
+			:name="emptyName"
+			:icon="emptyIcon"
+			:title="isFiltered ? undefined : emptyTitle || undefined"
+			:description="emptyStateDescription"
+		>
+			<Button
+				v-if="isFiltered"
+				:label="__('Clear filters')"
+				@click="clearFilters"
+			/>
+			<slot v-else name="empty-actions" />
+		</EmptyStateLayout>
+
+		<slot name="after" />
 
 		<template #footer>
 			<ListFooter
@@ -160,6 +174,8 @@ const props = withDefaults(
 		totalCount?: number | null
 		/** `grid` hands each row to the #card slot; `list` draws #columns. */
 		layout?: ListPageLayout
+		/** Column classes for the `grid` layout. */
+		gridClass?: string
 		rowKey?: string
 		columns?: ListColumn[]
 		listOptions?: ListViewOptions
@@ -169,6 +185,8 @@ const props = withDefaults(
 		/** What the empty state calls these rows, e.g. "Courses". */
 		emptyName?: string
 		emptyIcon?: string
+		/** Replaces "No {emptyName} Found" when nothing is filtered. */
+		emptyTitle?: string
 		/** Replaces the default empty-state sentence, which suits learner pages. */
 		emptyDescription?: string
 		/** Text in a search box the page renders itself, in its #filters slot. */
@@ -181,6 +199,7 @@ const props = withDefaults(
 		listResource: undefined,
 		totalCount: null,
 		layout: 'grid',
+		gridClass: 'grid-cols-1 @2xl:grid-cols-2 @4xl:grid-cols-3 @6xl:grid-cols-4',
 		rowKey: 'name',
 		columns: () => [],
 		listOptions: undefined,
@@ -191,6 +210,7 @@ const props = withDefaults(
 		pageLengthOptions: () => [24, 60, 120],
 		emptyName: '',
 		emptyIcon: 'lucide-graduation-cap',
+		emptyTitle: '',
 		emptyDescription: '',
 		searchQuery: '',
 		filtered: false,
@@ -297,7 +317,7 @@ const loadedMessage = () => {
 	// Matches the empty state's wording deliberately, so it doesn't read as a
 	// second, different event. A failed first fetch also lands here: the
 	// resource leaves `rows` empty and reports failure only via `error`.
-	if (!props.rows.length) return __('No {0} Found').format(props.emptyName)
+	if (!props.rows.length) return __('No {0} Found').format(__(props.emptyName))
 	// Counted rather than named. `emptyName` is a plural noun passed untranslated
 	// ("Courses"), so a translated frame around it reads half-English, and there
 	// is no singular of it to reach for when the count is one.

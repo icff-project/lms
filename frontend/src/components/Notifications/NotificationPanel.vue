@@ -9,11 +9,11 @@
 				isMobile
 					? {}
 					: {
-							left: sidebarLeft,
+							insetInlineStart: sidebarWidth,
 							width: '400px',
 							// A cast shadow is black alpha in either theme, the same way
 							// frappe-ui's own --elevation-* values are.
-							boxShadow: '8px 0px 8px rgba(0, 0, 0, 0.1)', // token-exempt: shadow
+							boxShadow: `${isRtl() ? -8 : 8}px 0px 8px rgba(0, 0, 0, 0.1)`, // token-exempt: shadow
 					  }
 			"
 		>
@@ -27,7 +27,8 @@
 							<Button
 								variant="ghost"
 								:label="__('Mark all as read')"
-								@click="markAllAsRead.submit"
+								:loading="markAllAsRead.loading"
+								@click="markAllRead"
 							>
 								<template #icon>
 									<span class="lucide-check-check size-4 text-ink-gray-7" />
@@ -108,6 +109,7 @@ import { decodeEntities } from '@/utils'
 import { assignmentSubmissionFromLink } from '@/utils/notificationLinks'
 import { useSidebar } from '@/stores/sidebar'
 import { useScreenSize } from '@/utils/composables'
+import { isRtl } from '@/utils/textDirection'
 import EmptyStateLayout from '@/components/Layouts/EmptyStateLayout.vue'
 import { serverTime } from '@/utils/dayjs'
 import {
@@ -155,7 +157,7 @@ const emptyDescription = computed(() =>
 		: __('Notifications you have read will appear here.')
 )
 
-const sidebarLeft = computed(() =>
+const sidebarWidth = computed(() =>
 	sidebarStore.isSidebarCollapsed ? '3rem' : '14rem'
 )
 
@@ -165,6 +167,11 @@ const hasUnread = computed(() => notifications.data?.some((n) => !n.read))
 watch(panelVisible, (open) => {
 	if (open) notifications.reload()
 })
+
+const markAllRead = () => {
+	if (markAllAsRead.loading) return
+	markAllAsRead.submit()
+}
 
 const onSelect = (n) => {
 	if (!n.read) markAsRead.submit({ name: n.name })

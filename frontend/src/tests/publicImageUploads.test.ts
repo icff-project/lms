@@ -290,13 +290,21 @@ const MANIFEST: Record<string, Privacy[]> = {
 	'components/Controls/Uploader.vue': ['public'],
 	// The brand logo and the favicon, rendered on /login for Guest.
 	'components/Settings/BrandSettings.vue': ['public', 'public'],
-	'components/Controls/VideoPreviewField.vue': ['public', 'public'],
+	'components/Controls/VideoPreviewField.vue': ['public'],
 	'components/Modals/EditCoverImage.vue': ['public'],
-	'components/UnsplashImageBrowser.vue': ['public'],
-	'components/Courses/CourseThumbnailField.vue': ['public', 'public'],
+	// SettingImage.vue (a batch's share image) uploads through useImageUpload,
+	// which has no tag here; settingFields.test.ts asserts it uploads public.
+	// The course and batch "About" bodies are shown wherever the course or
+	// batch is, Guest included; a private image in them was a 403 for everyone
+	// but its uploader (#3213).
+	'components/InlineEdit/RichTextField.vue': ['public'],
 	// Deliberately not readable by other users.
 	'components/Assignment.vue': ['private', 'private', 'private'],
 	'components/Modals/JobApplicationModal.vue': ['private'],
+	// An AI course's material, which only its builders and the AI read.
+	'components/Courses/AddMaterialMenu.vue': ['private'],
+	// The document a new course is drafted from when the example becomes the admin's own.
+	'components/MakeItMinePanel.vue': ['private'],
 	'pages/Forms/ChapterForm.vue': ['private'],
 	'components/Notes/Notes.vue': ['private'],
 	// A gateway's attachment keeps the privacy SettingsFields gave it before the
@@ -330,11 +338,7 @@ const MANIFEST: Record<string, Privacy[]> = {
 	// Moved out of AnnouncementForm.vue when it adopted FormLayout: the
 	// `<RichTextEditor>` tag now lives in this reusable field adapter instead.
 	'components/FormLayout/RichTextEditorField.vue': ['undeclared'],
-	'pages/Batches/BatchForm.vue': ['undeclared'],
 	'pages/Forms/EmailTemplateForm.vue': ['undeclared'],
-	'pages/Forms/NewBatchForm.vue': ['undeclared'],
-	'components/Courses/CourseOverviewSection.vue': ['undeclared'],
-	'pages/Forms/NewCourseForm.vue': ['undeclared'],
 	'pages/JobApplications.vue': ['undeclared'],
 	'pages/Forms/JobForm.vue': ['undeclared'],
 	'pages/Forms/ProfileEditForm.vue': ['undeclared'],
